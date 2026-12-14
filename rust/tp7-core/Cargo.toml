@@ -1,0 +1,7 @@
+[package]
+name = "tp7-core"
+version = "0.1.0"
+edition = "2021"
+description = "TP-7 audio engine and player logic (no UI, no I/O, no dependencies)"
+
+[dependencies]

@@ -1,0 +1,13 @@
+[package]
+name = "tp7-decode"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tp7-core = { path = "../tp7-core" }
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "wav", "pcm", "ogg", "vorbis", "aac", "isomp4", "alac", "mkv", "adpcm"] }
+audiopus_sys = { version = "0.2", features = ["static"], optional = true }
+
+[features]
+default = ["opus"]
+opus = ["dep:audiopus_sys"]
