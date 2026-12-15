@@ -27,6 +27,9 @@ impl Audio {
     #[inline]
     fn at(&self, i: i64, c: usize) -> f32 {
         let n = self.frames() as i64;
+        if n <= 0 || self.channels == 0 {
+            return 0.0;
+        }
         let i = i.clamp(0, n - 1) as usize;
         self.data[i * self.channels + c] as f32 * (1.0 / 32768.0)
     }
