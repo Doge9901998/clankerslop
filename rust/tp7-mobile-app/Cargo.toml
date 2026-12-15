@@ -7,12 +7,14 @@ description = "TP-7 phone UI + streaming engine (low RAM)"
 
 [lib]
 name = "tp7_mobile_app"
-crate-type = ["cdylib"]
+# rlib for desktop `cargo run -p tp7-mobile-app`; cdylib for Android NativeActivity
+crate-type = ["rlib", "cdylib"]
 path = "src/lib.rs"
 
-[[example]]
-name = "tp7-mobile"
+[[bin]]
+name = "tp7-mobile-app"
 path = "src/main.rs"
+required-features = []
 
 [dependencies]
 tp7-mobile = { path = "../tp7-mobile" }
