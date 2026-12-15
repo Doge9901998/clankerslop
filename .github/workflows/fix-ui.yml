@@ -1,0 +1,83 @@
+name: Fix UI on rust-native-port
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-native-port]
+    paths:
+      - '.github/workflows/fix-ui.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  restore-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: rust-native-port
+          fetch-depth: 0
+
+      - name: Restore ui.rs from main and apply fixes
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git show origin/main:rust/tp7-app/src/ui.rs > rust/tp7-app/src/ui.rs
+
+          python3 << 'PY'
+          from pathlib import Path
+          ui = Path('rust/tp7-app/src/ui.rs').read_text()
+
+          old = '''    key_box: Option<String>,\n    np_last: (String, bool, i64, f64, Instant, f64),'''
+          new = '''    key_box: Option<String>,\n    key_need_focus: bool,\n    np_last: (String, bool, i64, f64, Instant, f64),'''
+          assert old in ui, 'struct field'
+          ui = ui.replace(old, new)
+
+          old = '''            key_box: None,\n            np_last: (String::new(), false, 0, 1.0, Instant::now(), 0.0),'''
+          new = '''            key_box: None,\n            key_need_focus: false,\n            np_last: (String::new(), false, 0, 1.0, Instant::now(), 0.0),'''
+          assert old in ui, 'init'
+          ui = ui.replace(old, new)
+
+          old = '''        while let Ok(true) = self.link.bad_key.try_recv() {\n            self.st.np_key.clear();\n            self.np_asked = false;\n            self.mark();\n        }'''
+          new = '''        while let Ok(true) = self.link.bad_key.try_recv() {\n            self.st.np_key.clear();\n            self.np_asked = false;\n            self.msg = "Lyric link: server rejected the key (403). Enter it again.".into();\n            self.key_box = Some(String::new());\n            self.key_need_focus = true;\n            self.mark();\n        }'''
+          assert old in ui, 'bad_key'
+          ui = ui.replace(old, new)
+
+          old = '''            self.np_asked = true;\n            self.key_box = Some(String::new());\n            self.msg = "Lyric link: type your key (PHONE_KEY on your server) in the box and press Enter. Empty + Enter turns the link off.".into();'''
+          new = '''            self.np_asked = true;\n            self.key_box = Some(String::new());\n            self.key_need_focus = true;\n            self.msg = "Lyric link: type your key (PHONE_KEY on your server) in the box and press Enter. Empty + Enter turns the link off.".into();'''
+          assert old in ui, 'ask'
+          ui = ui.replace(old, new)
+
+          old = '''        let (d1c, d2c) = if rec_on || (self.armed && blink) { (Color32::from_rgb(0xff, 0x9a, 0x70), Color32::from_rgb(0xff, 0x4f, 0x12)) } else { (th.d1, th.d2) };\n        if playing {\n            painter.circle_filled(dot_c, dr + 2.4 * cq, Color32::from_white_alpha(28));\n        }\n        if rec_on {\n            painter.circle_filled(dot_c, dr + 3.0 * cq, Color32::from_rgba_unmultiplied(0xff, 0x4f, 0x12, 60));\n        }\n        painter.circle_filled(dot_c, dr + 0.3 * cq, th.dr);\n        painter.circle_filled(dot_c, dr, d2c);\n        painter.circle_filled(dot_c - vec2(dr * 0.2, dr * 0.25), dr * 0.7, if self.p.wm == WheelMode::Speed { d1c.gamma_multiply(1.3) } else { d1c });\n        let r = ui.interact(Rect::from_center_size(dot_c, vec2(dr * 2.4, dr * 2.4)), ui.id().with("dot"), Sense::click());\n        if r.clicked() {\n            self.dot_taps.retain(|t| t.elapsed().as_millis() < 1600);\n            self.dot_taps.push(Instant::now());\n            if self.dot_taps.len() >= 5 {\n                self.dot_taps.clear();\n                self.p.toggle_motor_feature();\n                self.mark();\n            } else {\n                self.p.cycle_wheel_mode();\n            }\n        }'''
+          new = '''        let motor_on = self.p.tape_stop;\n        let (d1c, d2c) = if rec_on || (self.armed && blink) {\n            (Color32::from_rgb(0xff, 0x9a, 0x70), Color32::from_rgb(0xff, 0x4f, 0x12))\n        } else if motor_on {\n            (Color32::from_rgb(0xb0, 0xd8, 0xff), Color32::from_rgb(0x40, 0x90, 0xff))\n        } else {\n            (th.d1, th.d2)\n        };\n        if playing {\n            painter.circle_filled(dot_c, dr + 2.4 * cq, Color32::from_white_alpha(28));\n        }\n        if rec_on {\n            painter.circle_filled(dot_c, dr + 3.0 * cq, Color32::from_rgba_unmultiplied(0xff, 0x4f, 0x12, 60));\n        } else if motor_on {\n            painter.circle_filled(dot_c, dr + 3.0 * cq, Color32::from_rgba_unmultiplied(0x40, 0x90, 0xff, 50));\n        }\n        painter.circle_filled(dot_c, dr + 0.3 * cq, th.dr);\n        painter.circle_filled(dot_c, dr, d2c);\n        painter.circle_filled(dot_c - vec2(dr * 0.2, dr * 0.25), dr * 0.7, if self.p.wm == WheelMode::Speed { d1c.gamma_multiply(1.3) } else { d1c });\n        let r = ui.interact(Rect::from_center_size(dot_c, vec2(dr * 4.0, dr * 4.0)), ui.id().with("dot"), Sense::click());\n        if r.clicked() {\n            self.dot_taps.retain(|t| t.elapsed().as_millis() < 2000);\n            self.dot_taps.push(Instant::now());\n            if self.dot_taps.len() >= 5 {\n                self.dot_taps.clear();\n                self.p.toggle_motor_feature();\n                self.st.tape_stop = self.p.tape_stop;\n                self.mark();\n                self.msg = if self.p.tape_stop { "MOTOR ON (tape stop)".into() } else { "MOTOR OFF".into() };\n            } else {\n                self.p.cycle_wheel_mode();\n            }\n        }'''
+          assert old in ui, 'dot'
+          ui = ui.replace(old, new)
+
+          old = '''                if let Some(k) = &mut self.key_box {\n                    let te = ui.add_sized([bw * 2.0, 36.0], egui::TextEdit::singleline(k).password(true).hint_text("Lyric key, then Enter").margin(vec2(10.0, 8.0)));\n                    te.request_focus();\n                    if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {\n                        let v = k.trim().to_string();\n                        self.key_box = None;\n                        if v.is_empty() {\n                            self.lyric_off();\n                        } else {\n                            self.st.np_key = v;\n                            self.np_last.0.clear();\n                            self.msg = "Lyric link key saved.".into();\n                            self.mark();\n                        }\n                    }\n                }'''
+          new = '''                if let Some(k) = &mut self.key_box {\n                    let te = ui.add_sized([bw * 2.0, 36.0], egui::TextEdit::singleline(k).password(true).hint_text("Lyric key, then Enter").margin(vec2(10.0, 8.0)));\n                    if self.key_need_focus {\n                        te.request_focus();\n                        self.key_need_focus = false;\n                    }\n                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {\n                        let v = k.trim().to_string();\n                        self.key_box = None;\n                        if v.is_empty() {\n                            self.lyric_off();\n                        } else {\n                            self.st.np_key = v;\n                            self.np_last.0.clear();\n                            self.msg = "Lyric link key saved \u2014 press Play to update the server.".into();\n                            self.mark();\n                        }\n                    }\n                }'''
+          assert old in ui, 'key_box'
+          ui = ui.replace(old, new)
+
+          Path('rust/tp7-app/src/ui.rs').write_text(ui)
+          print('ui.rs patched', len(ui), 'bytes')
+          PY
+
+          # remove broken embed/build experiment if present
+          rm -rf rust/tp7-app/embed || true
+          rm -f rust/tp7-app/build.rs || true
+          # restore Cargo.toml from main (no build.rs)
+          git show origin/main:rust/tp7-app/Cargo.toml > rust/tp7-app/Cargo.toml
+
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rust/tp7-app/src/ui.rs rust/tp7-app/Cargo.toml
+          git add -u rust/tp7-app/embed rust/tp7-app/build.rs || true
+          if git diff --staged --quiet; then
+            echo "No changes"
+          else
+            git commit -m "fix: restore ui.rs + MOTOR indicator + lyric key Enter/focus"
+            git push origin rust-native-port
+          fi
