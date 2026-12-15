@@ -1,7 +1,7 @@
 name: Rust Android APK
 
-# Package id dev.tp7.player + android-overrides/debug.keystore (alias androiddebugkey)
-# — same as the Capacitor/Electron Android APKs so installs can share the signing identity.
+# Package id dev.tp7.player + android-overrides/debug.keystore (androiddebugkey / android)
+# — same signing identity as Capacitor/Electron Android APKs.
 on:
   workflow_dispatch:
   push:
@@ -26,7 +26,6 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
 
-      # cargo-apk still resolves platform 30 internally even when targeting higher APIs
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-30 platforms;android-34 build-tools;34.0.0 ndk;26.3.11579264"
@@ -43,12 +42,10 @@ jobs:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
           set -e
-          mkdir -p ~/.android android-overrides
+          mkdir -p ~/.android
           if [ -n "$KS_B64" ]; then
             echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
           else
-            cp android-overrides/debug.keystore ~/.android/debug.keystore 2>/dev/null || true
-            # ensure path exists from checkout
             test -f android-overrides/debug.keystore
             cp android-overrides/debug.keystore ~/.android/debug.keystore
           fi
@@ -62,13 +59,18 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
 
       - name: Build APK (aarch64)
-        working-directory: rust/tp7-mobile-app
+        working-directory: rust
         run: |
           set -e
-          cargo apk build --release 2>&1 | tee /tmp/apk-build.log
-          find . -name '*.apk' 2>/dev/null | head -30
-          APK=$(find . -name '*.apk' | head -1)
-          test -n "$APK" || { echo "::error::no APK produced"; tail -100 /tmp/apk-build.log; exit 1; }
+          # cargo-apk may panic after writing the APK; recover the file either way
+          set +e
+          (cd tp7-mobile-app && cargo apk build --release) 2>&1 | tee /tmp/apk-build.log
+          set -e
+          APK=$(find . -path '*/release/apk/*.apk' -o -name 'tp7.apk' 2>/dev/null | head -1)
+          if [ -z "$APK" ]; then
+            APK=$(find . -name '*.apk' 2>/dev/null | head -1)
+          fi
+          test -n "$APK" || { echo "::error::no APK produced"; tail -120 /tmp/apk-build.log; exit 1; }
           cp "$APK" "$GITHUB_WORKSPACE/tp7-rust.apk"
           ls -la "$GITHUB_WORKSPACE/tp7-rust.apk"
 
