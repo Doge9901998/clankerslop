@@ -5,7 +5,8 @@ use tp7_mobile::MobileEngine;
 pub struct Out {
     pub rate: u32,
     pub channels: usize,
-    keep: Option<Box<dyn std::any::Any + Send>>,
+    // Stream is !Send on some platforms — keep it on the main thread only.
+    keep: Option<Box<dyn std::any::Any>>,
 }
 
 pub fn open() -> Out {
