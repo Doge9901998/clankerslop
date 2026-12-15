@@ -91,7 +91,7 @@ impl MobileApp {
         }
         #[cfg(target_os = "android")]
         {
-            self.msg = "Put audio under /sdcard/Music and reopen (SAF soon)".into();
+            self.msg = "File open: SAF picker coming next".into();
         }
     }
 
