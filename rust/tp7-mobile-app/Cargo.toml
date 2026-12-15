@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "TP-7 phone UI + streaming engine (low RAM)"
 
+[lib]
+name = "tp7_mobile_app"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
 [[bin]]
 name = "tp7-mobile"
 path = "src/main.rs"
