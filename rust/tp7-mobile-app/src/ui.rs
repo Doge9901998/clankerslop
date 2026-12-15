@@ -27,7 +27,6 @@ pub struct MobileApp {
     wheel_angle: f64,
     last_pause: Option<Instant>,
     released: bool,
-    pitch_label: String,
 }
 
 impl MobileApp {
@@ -52,12 +51,11 @@ impl MobileApp {
             wheel_angle: 0.0,
             last_pause: None,
             released: false,
-            pitch_label: "+0".into(),
         }
     }
 
     fn load(&mut self, path: PathBuf) {
-        self.stream = None; // drop old decoder
+        self.stream = None;
         self.eng.release_window();
         self.eng.stop();
         match start_stream(self.eng.clone(), path.clone()) {
@@ -80,13 +78,21 @@ impl MobileApp {
     }
 
     fn open_picker(&mut self) {
-        if let Some(files) = rfd::FileDialog::new()
-            .add_filter("Audio", &["mp3", "wav", "flac", "ogg", "m4a", "aac"])
-            .pick_files()
+        #[cfg(feature = "desktop")]
         {
-            for f in files {
-                self.load(f);
+            if let Some(files) = rfd::FileDialog::new()
+                .add_filter("Audio", &["mp3", "wav", "flac", "ogg", "m4a", "aac"])
+                .pick_files()
+            {
+                for f in files {
+                    self.load(f);
+                }
             }
+            return;
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            self.msg = "File open: use desktop build or SAF (soon)".into();
         }
     }
 
@@ -140,7 +146,6 @@ impl eframe::App for MobileApp {
         let dt = ctx.input(|i| i.unstable_dt) as f64;
         self.tick_motor(dt);
 
-        // auto-release window after ~20s pause
         if !self.eng.is_playing() {
             if let Some(t0) = self.last_pause {
                 if !self.released && t0.elapsed() > Duration::from_secs(20) {
@@ -158,7 +163,6 @@ impl eframe::App for MobileApp {
             self.wheel_angle = self.eng.position_secs() * 30.0;
         }
 
-        // end of track
         if self.eng.took_ended() {
             self.msg = "END".into();
         }
@@ -171,19 +175,19 @@ impl eframe::App for MobileApp {
                 let device_h = (h * 0.72).min(w * 1.55);
                 let panel_h = h - device_h - 8.0;
 
-                // ---- device ----
-                let (dev_resp, painter) = ui.allocate_painter(
-                    vec2(w, device_h),
-                    Sense::click_and_drag(),
-                );
+                let (dev_resp, painter) =
+                    ui.allocate_painter(vec2(w, device_h), Sense::click_and_drag());
                 let rect = dev_resp.rect.shrink(8.0);
                 let cq = rect.width() / 100.0;
 
-                // body
                 painter.rect_filled(rect, 18.0, BODY);
-                painter.rect_stroke(rect, 18.0, Stroke::new(1.5, Color32::from_rgb(10, 10, 10)), egui::StrokeKind::Outside);
+                painter.rect_stroke(
+                    rect,
+                    18.0,
+                    Stroke::new(1.5_f32, Color32::from_rgb(10, 10, 10)),
+                    egui::StrokeKind::Outside,
+                );
 
-                // OLED
                 let oled = Rect::from_min_size(
                     pos2(rect.left() + 12.0 * cq, rect.top() + 8.0 * cq),
                     vec2(rect.width() - 24.0 * cq, 18.0 * cq),
@@ -195,12 +199,15 @@ impl eframe::App for MobileApp {
                     self.eng.title()
                 };
                 let t = self.eng.position_secs();
-                let d = self.eng.duration_secs();
                 let time = format!(
                     "{:02}:{:02}  {}",
                     (t / 60.0) as u32,
                     (t % 60.0) as u32,
-                    if self.eng.is_playing() { "PLAY" } else { "STOP" }
+                    if self.eng.is_playing() {
+                        "PLAY"
+                    } else {
+                        "STOP"
+                    }
                 );
                 painter.text(
                     oled.left_top() + vec2(6.0, 4.0),
@@ -216,11 +223,10 @@ impl eframe::App for MobileApp {
                     FontId::monospace(10.0 * cq * 0.32),
                     Color32::from_rgb(180, 180, 180),
                 );
-                // meters
                 let lvl = self.eng.level();
                 let mx = oled.right() - 6.0;
                 for (i, &lv) in lvl.iter().enumerate() {
-                    let bh = (lv as f32) * (oled.height() - 6.0);
+                    let bh = lv * (oled.height() - 6.0);
                     let x = mx - 8.0 + i as f32 * 4.0;
                     painter.rect_filled(
                         Rect::from_min_max(
@@ -232,7 +238,6 @@ impl eframe::App for MobileApp {
                     );
                 }
 
-                // indicator (MOTOR secret)
                 let dot_c = pos2(rect.center().x, oled.bottom() + 10.0 * cq);
                 let dr = 3.2 * cq;
                 let motor_col = if self.motor_on {
@@ -243,7 +248,11 @@ impl eframe::App for MobileApp {
                     Color32::from_rgb(0x60, 0x60, 0x60)
                 };
                 if self.motor_on {
-                    painter.circle_filled(dot_c, dr + 3.0, Color32::from_rgba_unmultiplied(0x40, 0x90, 0xff, 50));
+                    painter.circle_filled(
+                        dot_c,
+                        dr + 3.0,
+                        Color32::from_rgba_unmultiplied(0x40, 0x90, 0xff, 50),
+                    );
                 }
                 painter.circle_filled(dot_c, dr, motor_col);
                 let dot_r = ui.interact(
@@ -270,16 +279,21 @@ impl eframe::App for MobileApp {
                     }
                 }
 
-                // wheel
                 let wc = pos2(rect.center().x, rect.top() + 48.0 * cq);
                 let wr = 22.0 * cq;
                 painter.circle_filled(wc, wr + 2.0, Color32::from_rgb(12, 12, 12));
                 painter.circle_filled(wc, wr, Color32::from_rgb(22, 22, 22));
-                painter.circle_stroke(wc, wr, Stroke::new(1.2, Color32::from_rgb(8, 8, 8)));
-                // arm
-                let ang = (self.wheel_angle.to_radians()) as f32;
+                painter.circle_stroke(
+                    wc,
+                    wr,
+                    Stroke::new(1.2_f32, Color32::from_rgb(8, 8, 8)),
+                );
+                let ang = self.wheel_angle.to_radians() as f32;
                 let arm = pos2(wc.x + ang.cos() * wr * 0.72, wc.y + ang.sin() * wr * 0.72);
-                painter.line_segment([wc, arm], Stroke::new(2.0, Color32::from_rgb(70, 70, 70)));
+                painter.line_segment(
+                    [wc, arm],
+                    Stroke::new(2.0_f32, Color32::from_rgb(70, 70, 70)),
+                );
                 painter.circle_filled(wc, wr * 0.18, Color32::from_rgb(8, 8, 8));
 
                 let wresp = ui.interact(
@@ -289,7 +303,6 @@ impl eframe::App for MobileApp {
                 );
                 if wresp.dragged() {
                     let d = ctx.input(|i| i.pointer.delta());
-                    // horizontal drag seeks / speed
                     let delta = d.x as f64 * 0.08;
                     if self.eng.window_bytes() > 0 {
                         let t = (self.eng.position_secs() + delta).max(0.0);
@@ -298,7 +311,6 @@ impl eframe::App for MobileApp {
                     self.wheel_angle += d.x as f64;
                 }
 
-                // speed readout
                 painter.text(
                     pos2(rect.center().x, wc.y + wr + 6.0 * cq),
                     Align2::CENTER_TOP,
@@ -307,14 +319,17 @@ impl eframe::App for MobileApp {
                     Color32::from_rgb(160, 160, 160),
                 );
 
-                // keys REC / PLAY / STOP
                 let ky = rect.bottom() - 18.0 * cq;
                 let kw = rect.width() * 0.28;
                 let gap = rect.width() * 0.04;
                 let keys = [
                     ("OPEN", Color32::from_rgb(200, 200, 200)),
                     (
-                        if self.eng.is_playing() { "PAUSE" } else { "PLAY" },
+                        if self.eng.is_playing() {
+                            "PAUSE"
+                        } else {
+                            "PLAY"
+                        },
                         ORANGE,
                     ),
                     ("STOP", Color32::from_rgb(200, 200, 200)),
@@ -322,7 +337,8 @@ impl eframe::App for MobileApp {
                 let start_x = rect.center().x - (kw * 1.5 + gap);
                 for (i, (label, col)) in keys.iter().enumerate() {
                     let x = start_x + i as f32 * (kw + gap);
-                    let kr = Rect::from_min_size(pos2(x, ky - 8.0 * cq), vec2(kw, 12.0 * cq));
+                    let kr =
+                        Rect::from_min_size(pos2(x, ky - 8.0 * cq), vec2(kw, 12.0 * cq));
                     let r = ui.interact(kr, ui.id().with(*label), Sense::click());
                     let fill = if r.is_pointer_button_down_on() {
                         BODY_HI
@@ -330,7 +346,13 @@ impl eframe::App for MobileApp {
                         KEY
                     };
                     painter.rect_filled(kr, 3.0, fill);
-                    painter.text(kr.center(), Align2::CENTER_CENTER, *label, FontId::proportional(10.0 * cq * 0.32), *col);
+                    painter.text(
+                        kr.center(),
+                        Align2::CENTER_CENTER,
+                        *label,
+                        FontId::proportional(10.0 * cq * 0.32),
+                        *col,
+                    );
                     if r.clicked() {
                         match i {
                             0 => self.open_picker(),
@@ -346,7 +368,6 @@ impl eframe::App for MobileApp {
                     }
                 }
 
-                // ---- panel ----
                 ui.add_space(4.0);
                 egui::Frame::NONE
                     .fill(Color32::from_rgb(18, 18, 18))
@@ -381,23 +402,25 @@ impl eframe::App for MobileApp {
                             .color(Color32::from_rgb(160, 160, 160)),
                         );
                         ui.add_space(4.0);
-                        egui::ScrollArea::vertical().max_height(panel_h.max(60.0) - 50.0).show(ui, |ui| {
-                            let mut load_i = None;
-                            for (i, p) in self.tracks.iter().enumerate() {
-                                let name = p
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| p.display().to_string());
-                                let sel = self.cur == Some(i);
-                                if ui.selectable_label(sel, name).clicked() {
-                                    load_i = Some(i);
+                        egui::ScrollArea::vertical()
+                            .max_height(panel_h.max(60.0) - 50.0)
+                            .show(ui, |ui| {
+                                let mut load_i = None;
+                                for (i, p) in self.tracks.iter().enumerate() {
+                                    let name = p
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| p.display().to_string());
+                                    let sel = self.cur == Some(i);
+                                    if ui.selectable_label(sel, name).clicked() {
+                                        load_i = Some(i);
+                                    }
                                 }
-                            }
-                            if let Some(i) = load_i {
-                                let path = self.tracks[i].clone();
-                                self.load(path);
-                            }
-                        });
+                                if let Some(i) = load_i {
+                                    let path = self.tracks[i].clone();
+                                    self.load(path);
+                                }
+                            });
                     });
             });
 

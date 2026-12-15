@@ -10,7 +10,35 @@ path = "src/main.rs"
 
 [dependencies]
 tp7-mobile = { path = "../tp7-mobile" }
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
-cpal = "0.15"
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 log = "0.4"
+
+# Desktop (and CI linux/windows)
+cpal = { version = "0.15", optional = true }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"], optional = true }
+
+[features]
+default = ["desktop"]
+desktop = ["eframe/x11", "eframe/wayland", "dep:cpal", "dep:rfd"]
+android = ["eframe/android-game-activity"]
+
+# cargo-apk / android packaging
+[package.metadata.android]
+package = "dev.tp7.player"
+apk_name = "tp7"
+# Must stay in sync with the Capacitor app so updates install over the old APK.
+app_name = "TP-7"
+version_code = 1
+version_name = "0.1.0-rs"
+build_targets = ["aarch64-linux-android"]
+resources = "android-res"
+
+[package.metadata.android.application]
+label = "TP-7"
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+
+[package.metadata.android.signing.debug]
+path = "../../android-overrides/debug.keystore"
+keystore_password = "android"
+key_alias = "androiddebugkey"
+key_password = "android"
