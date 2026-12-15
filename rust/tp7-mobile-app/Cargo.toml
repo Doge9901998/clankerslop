@@ -1,6 +1,6 @@
 [package]
 name = "tp7-mobile-app"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.81"
 description = "TP-7 phone UI + streaming engine (low RAM)"
@@ -23,11 +23,11 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 cpal = "0.15"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
-# Explicit android-activity so ANativeActivity_onCreate is linked into the cdylib.
-# Without a direct dep, the linker can drop that symbol and NativeActivity crashes on open.
 [target.'cfg(target_os = "android")'.dependencies]
+# Match egui hello_android: default features + native-activity.
 eframe = { version = "0.31", features = ["default", "android-native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+# Provide ANativeActivity_onCreate in the cdylib (kept via build.rs -u flag).
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.14"
 

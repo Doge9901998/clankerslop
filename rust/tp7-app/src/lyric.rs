@@ -1,4 +1,5 @@
 //! Lyric link: tells the lyric server what is playing (same protocol as the web / Android app).
+//! GET {NP_HOST}/np?key&title&artist&state&pos&rate
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub const NP_HOST: &str = "https://dogelyric.dogetuff.dev";
@@ -31,22 +32,43 @@ pub fn spawn(host: &'static str) -> Link {
     let (tx, rx) = channel::<Send>();
     let (btx, brx) = channel::<bool>();
     std::thread::spawn(move || {
-        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(8)).build();
+        // native-tls helps on Windows where pure rustls can fail corporate roots
+        let agent = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(8))
+            .build();
         while let Ok(mut m) = rx.recv() {
             while let Ok(n) = rx.try_recv() {
                 m = n; // only the latest state matters
             }
+            if m.key.trim().is_empty() {
+                continue;
+            }
+            let state = if m.playing { "playing" } else { "paused" };
+            let url = format!("{host}/np");
             let r = agent
-                .get(&format!("{host}/np"))
-                .query("key", &m.key)
+                .get(&url)
+                .query("key", m.key.trim())
                 .query("title", &m.title)
                 .query("artist", "")
-                .query("state", if m.playing { "playing" } else { "paused" })
+                .query("state", state)
                 .query("pos", &format!("{:.2}", m.pos.max(0.0)))
-                .query("rate", &m.rate.to_string())
+                .query("rate", &format!("{}", m.rate))
                 .call();
-            if let Err(ureq::Error::Status(403, _)) = r {
-                let _ = btx.send(true);
+            match r {
+                Ok(resp) => {
+                    let code = resp.status();
+                    if code == 403 {
+                        let _ = btx.send(true);
+                    }
+                    eprintln!("[lyric] ok status={code} title={:?}", m.title);
+                }
+                Err(ureq::Error::Status(403, _)) => {
+                    let _ = btx.send(true);
+                    eprintln!("[lyric] 403 bad key");
+                }
+                Err(e) => {
+                    eprintln!("[lyric] request failed: {e}");
+                }
             }
         }
     });

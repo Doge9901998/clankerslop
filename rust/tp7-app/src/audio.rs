@@ -1,5 +1,4 @@
-//! Audio output. With the `audio` feature (default) it opens the system's default output device through cpal;
-//! without it, or when there is no device, a timer thread pulls the engine so the UI still works.
+//! Audio output via cpal (default). Never starts more than one stream.
 use std::sync::{Arc, Mutex};
 use tp7_core::Engine;
 
@@ -11,6 +10,7 @@ pub struct Out {
     #[cfg(feature = "audio")]
     cfg: Option<cpal::SupportedStreamConfig>,
     pub keep: Option<Box<dyn std::any::Any>>,
+    started: bool,
 }
 
 #[cfg(feature = "audio")]
@@ -19,18 +19,43 @@ pub fn open() -> Out {
     let host = cpal::default_host();
     if let Some(dev) = host.default_output_device() {
         if let Ok(cfg) = dev.default_output_config() {
-            return Out { rate: cfg.sample_rate().0, channels: cfg.channels() as usize, dev: Some(dev), cfg: Some(cfg), keep: None };
+            return Out {
+                rate: cfg.sample_rate().0,
+                channels: cfg.channels() as usize,
+                dev: Some(dev),
+                cfg: Some(cfg),
+                keep: None,
+                started: false,
+            };
         }
     }
-    Out { rate: 48000, channels: 2, dev: None, cfg: None, keep: None }
+    Out {
+        rate: 48000,
+        channels: 2,
+        dev: None,
+        cfg: None,
+        keep: None,
+        started: false,
+    }
 }
 #[cfg(not(feature = "audio"))]
 pub fn open() -> Out {
-    Out { rate: 48000, channels: 2, keep: None }
+    Out {
+        rate: 48000,
+        channels: 2,
+        keep: None,
+        started: false,
+    }
 }
 
 impl Out {
     pub fn start(&mut self, eng: Arc<Mutex<Engine>>) -> Result<(), String> {
+        // Prevent double-play: second start is a no-op.
+        if self.started || self.keep.is_some() {
+            return Ok(());
+        }
+        self.started = true;
+
         #[cfg(feature = "audio")]
         if let (Some(dev), Some(cfg)) = (&self.dev, &self.cfg) {
             use cpal::traits::{DeviceTrait, StreamTrait};
@@ -70,7 +95,8 @@ impl Out {
             self.keep = Some(Box::new(stream));
             return Ok(());
         }
-        // fallback: silent clock
+
+        // Fallback silent clock only when there is no real device.
         let rate = self.rate;
         let ch = self.channels;
         std::thread::spawn(move || {

@@ -19,38 +19,31 @@ pub fn run_desktop() -> eframe::Result {
     )
 }
 
-/// cargo-apk / NativeActivity entry.
+/// NativeActivity loads this .so, calls `ANativeActivity_onCreate` (android-activity),
+/// which then calls this `android_main`.
 ///
-/// Android loads this .so and looks for `ANativeActivity_onCreate` (provided by
-/// the `android-activity` crate with the `native-activity` feature). That glue
-/// then calls our `android_main`.
+/// Must NOT return until the activity is truly finished — returning drops AndroidApp
+/// and produces "spurious JVM callback after last activity reference was dropped".
 #[cfg(target_os = "android")]
 #[no_mangle]
-fn android_main(app: android_activity::AndroidApp) {
-    use winit::platform::android::EventLoopBuilderExtAndroid;
-
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default()
-            .with_max_level(log::LevelFilter::Info)
+            .with_max_level(log::LevelFilter::Debug)
             .with_tag("tp7"),
     );
-    log::info!("tp7 android_main");
+    log::info!("tp7 android_main enter");
 
-    // Force the android-activity crate into the link so ANativeActivity_onCreate
-    // is not dropped as unused from the cdylib.
-    let _keep: android_activity::AndroidApp = app.clone();
-
+    // Official eframe 0.31 / hello_android pattern: give the app to NativeOptions.
+    // Do not clone/drop the AndroidApp before run_native finishes.
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("TP-7"),
-        event_loop_builder: Some(Box::new(move |builder| {
-            builder.with_android_app(app);
-        })),
-        renderer: eframe::Renderer::Glow,
-        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
-        shader_version: Some(eframe::egui_glow::ShaderVersion::Es100),
+        android_app: Some(app),
+        run_and_return: false,
         ..Default::default()
     };
 
+    log::info!("tp7 calling eframe::run_native");
     match eframe::run_native(
         "TP-7",
         options,
@@ -59,10 +52,8 @@ fn android_main(app: android_activity::AndroidApp) {
             Ok(Box::new(ui::MobileApp::new(cc)))
         }),
     ) {
-        Ok(()) => log::info!("tp7 exit ok"),
-        Err(e) => log::error!("tp7 eframe error: {e}"),
+        Ok(()) => log::info!("tp7 run_native returned Ok"),
+        Err(e) => log::error!("tp7 run_native error: {e:?}"),
     }
-
-    // Silence unused warning if clone path changes
-    let _ = _keep;
+    log::info!("tp7 android_main leave");
 }
