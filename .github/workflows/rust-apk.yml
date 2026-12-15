@@ -62,7 +62,6 @@ jobs:
         working-directory: rust
         run: |
           set -e
-          # cargo-apk may panic after writing the APK; recover the file either way
           set +e
           (cd tp7-mobile-app && cargo apk build --release) 2>&1 | tee /tmp/apk-build.log
           set -e
@@ -94,3 +93,20 @@ jobs:
           name: tp7-rust-android-apk
           path: tp7.apk
           if-no-files-found: error
+
+      # Releases page is easier to download from than Actions artifacts (which need login).
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rust-apk-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Rust APK ${{ github.run_number }}
+          prerelease: true
+          body: |
+            Native Rust TP-7 APK (`dev.tp7.player`), signed with the same
+            `android-overrides/debug.keystore` as the Capacitor builds.
+
+            Branch: `rust-native-port`
+          files: tp7.apk
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
