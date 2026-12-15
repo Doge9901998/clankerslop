@@ -1,7 +1,7 @@
 name: Android APK (Rust native)
 
-# Real APK for tp7-mobile-app, package dev.tp7.player,
-# signed with the SAME fixed debug.keystore as Capacitor tp7.apk.
+# package dev.tp7.player, signed with android-overrides/debug.keystore
+# (same fixed key as Capacitor tp7.apk — updates install over the old app).
 
 on:
   workflow_dispatch:
@@ -36,30 +36,24 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android
 
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked || cargo install cargo-apk
 
-      - name: Fixed signing key (same as Capacitor builds)
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      - name: Fixed signing key from repo (ignore secret — must match old APK)
         run: |
           set -e
           mkdir -p ~/.android rust/android-overrides
-          if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
-          else
-            cp android-overrides/debug.keystore ~/.android/debug.keystore
-          fi
-          cp ~/.android/debug.keystore rust/android-overrides/debug.keystore
-          cp ~/.android/debug.keystore android-overrides/debug.keystore
-          keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey
+          # Always use the committed keystore so the cert matches the Capacitor builds.
+          cp android-overrides/debug.keystore ~/.android/debug.keystore
+          cp android-overrides/debug.keystore rust/android-overrides/debug.keystore
+          keytool -list -keystore android-overrides/debug.keystore -storepass android -alias androiddebugkey
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
 
-      - name: Bump crate version for versionCode (run number)
+      - name: Bump crate version (run number)
         working-directory: rust/tp7-mobile-app
         run: |
           sed -i -E "s/^version = \".*\"/version = \"0.${{ github.run_number }}.0\"/" Cargo.toml
@@ -70,27 +64,22 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          # cargo-apk reads [package.metadata.android] from the package
           cargo apk build \
             --manifest-path tp7-mobile-app/Cargo.toml \
             --release \
-            --no-default-features \
-            --features android \
             2>&1 | tee /tmp/apk-build.log
           echo "--- apk search ---"
           find . -name '*.apk' -type f -printf '%s %p\n' 2>/dev/null | tee /tmp/apk-list.txt
           APK=$(find . -name '*.apk' -type f -printf '%s\t%p\n' | sort -nr | head -1 | cut -f2)
-          test -n "$APK" || { echo "::error::no APK produced"; tail -200 /tmp/apk-build.log; exit 1; }
+          test -n "$APK" || { echo "::error::no APK produced"; tail -250 /tmp/apk-build.log; exit 1; }
           SIZE=$(stat -c%s "$APK")
           echo "picked $APK ($SIZE bytes)"
-          # A real arm64 egui binary APK is many MB; reject stubs
           if [ "$SIZE" -lt 500000 ]; then
             echo "::error::APK is only $SIZE bytes — native build did not embed the binary"
-            tail -200 /tmp/apk-build.log
+            tail -250 /tmp/apk-build.log
             exit 1
           fi
           cp "$APK" "$GITHUB_WORKSPACE/tp7-unsigned.apk"
-          ls -la "$GITHUB_WORKSPACE/tp7-unsigned.apk"
 
       - name: Sign APK with fixed TP-7 key
         run: |

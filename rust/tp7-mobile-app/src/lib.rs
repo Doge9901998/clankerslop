@@ -1,10 +1,9 @@
-//! Shared app entry for desktop bin and Android cdylib (cargo-apk).
+//! Shared library: desktop helper + Android cdylib entry for cargo-apk.
 mod audio;
 mod ui;
 
 use eframe::egui;
 
-/// Desktop / tests entry used by `src/main.rs`.
 pub fn run_desktop() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -25,7 +24,7 @@ pub fn run_desktop() -> eframe::Result {
 pub extern "C" fn android_main(android_app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
-    let _ = android_logger::init_once(
+    android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
     );
 
