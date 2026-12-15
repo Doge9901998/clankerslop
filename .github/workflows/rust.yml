@@ -10,7 +10,6 @@ permissions:
   contents: write
 
 env:
-  # libopus' old CMakeLists is rejected by CMake 4 without this
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
 
 jobs:
@@ -19,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg cmake
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg cmake libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
@@ -32,6 +31,9 @@ jobs:
           code=${PIPESTATUS[0]}
           grep -E "panicked|FAILED|^error|failed" -A3 test.log | head -30 | while IFS= read -r l; do echo "::error::$l"; done
           exit $code
+      - name: Mobile app compiles
+        working-directory: rust
+        run: cargo build -p tp7-mobile-app --release
 
   windows:
     needs: test
@@ -41,21 +43,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
-      - name: Build
+      - name: Build desktop + mobile-app
         working-directory: rust
         shell: bash
-        env:
-          TP7_TAG: rs-${{ github.run_number }}
         run: |
-          export TP7_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          if cargo metadata --no-deps --format-version 1 | grep -q '"name":"tp7-app"'; then
-            cargo build --release -p tp7-app
-          else
-            cargo build --release -p tp7
-          fi
-          cp target/release/tp7.exe ../tp7-rs-windows.exe 2>/dev/null || cp target/release/tp7-app.exe ../tp7-rs-windows.exe
+          cargo build --release -p tp7
+          cargo build --release -p tp7-mobile-app
+          cp target/release/tp7.exe ../tp7-rs-windows.exe
+          cp target/release/tp7-mobile.exe ../tp7-mobile-windows.exe
       - uses: actions/upload-artifact@v4
-        with: { name: tp7-rs-windows, path: tp7-rs-windows.exe }
+        with:
+          name: tp7-rs-windows
+          path: |
+            tp7-rs-windows.exe
+            tp7-mobile-windows.exe
 
   linux:
     needs: test
@@ -67,20 +68,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
-      - name: Build
+      - name: Build desktop + mobile-app
         working-directory: rust
-        env:
-          TP7_TAG: rs-${{ github.run_number }}
         run: |
-          export TP7_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          if cargo metadata --no-deps --format-version 1 | grep -q '"name":"tp7-app"'; then
-            cargo build --release -p tp7-app
-          else
-            cargo build --release -p tp7
-          fi
-          cp target/release/tp7 ../tp7-rs-linux 2>/dev/null || cp target/release/tp7-app ../tp7-rs-linux
+          cargo build --release -p tp7
+          cargo build --release -p tp7-mobile-app
+          cp target/release/tp7 ../tp7-rs-linux
+          cp target/release/tp7-mobile ../tp7-mobile-linux
       - uses: actions/upload-artifact@v4
-        with: { name: tp7-rs-linux, path: tp7-rs-linux }
+        with:
+          name: tp7-rs-linux
+          path: |
+            tp7-rs-linux
+            tp7-mobile-linux
 
   release:
     needs: [windows, linux]
@@ -94,4 +94,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "rs-${{ github.run_number }}" out/* --repo "${{ github.repository }}" --prerelease \
-            --title "TP-7 (Rust) rs-${{ github.run_number }}" --notes "Rust rewrite, early build: desktop only (Windows, Linux)."
+            --title "TP-7 (Rust) rs-${{ github.run_number }}" --notes "Rust rewrite."
