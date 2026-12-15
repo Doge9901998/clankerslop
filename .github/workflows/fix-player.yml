@@ -1,135 +1,24 @@
-name: Fix player on rust-native-port
+name: Fix player
 
 on:
   workflow_dispatch:
-  push:
-    branches: [rust-native-port]
-    paths:
-      - '.github/workflows/fix-player.yml'
 
 permissions:
   contents: write
 
 jobs:
-  restore-player:
+  fix:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: rust-native-port
           fetch-depth: 0
-
-      - name: Restore player from main + safe no-audio seek
-        run: |
-          set -euo pipefail
+      - run: |
           git fetch origin main
-          git show origin/main:rust/tp7-core/src/player.rs > /tmp/player.rs
-          python3 /tmp/patch_player.py
-          cp /tmp/player_out.rs rust/tp7-core/src/player.rs
-
-      - name: Write patch script
-        run: |
-          cat > /tmp/patch_player.py << 'ENDSCRIPT'
-          from pathlib import Path
-          t = Path('/tmp/player.rs').read_text()
-          a = """    pub fn seek(&mut self, t: f64) {
-                  let mut e = self.e();
-                  let d = e.dur();
-                  e.set_time(t.clamp(0.0, if d > 0.0 { d } else { t }));
-                  e.ended = None;
-              }"""
-          # normalize spaces - use exact from file
-          old = '''    pub fn seek(&mut self, t: f64) {
-          let mut e = self.e();
-          let d = e.dur();
-          e.set_time(t.clamp(0.0, if d > 0.0 { d } else { t }));
-          e.ended = None;
-      }'''
-          new = '''    pub fn seek(&mut self, t: f64) {
-          if !self.has_audio {
-              return;
-          }
-          let mut e = self.e();
-          let d = e.dur();
-          if d <= 0.0 {
-              return;
-          }
-          e.set_time(t.clamp(0.0, d));
-          e.ended = None;
-      }'''
-          if old not in t:
-              raise SystemExit('seek block not found')
-          t = t.replace(old, new)
-          old = '''    fn wheel_by(&mut self, d: f64) {
-          if self.wm != WheelMode::Speed {
-              if !(self.tape() && self.has_audio) {
-                  let t = self.time();
-                  self.seek(t + d / 12.0);
-              }
-          } else {
-              self.platter_deg += d;
-              self.acc = (self.acc * 2f64.powf(d / 360.0)).clamp(SMIN, SMAX);
-              let a = self.acc;
-              self.set_speed(a);
-          }
-      }'''
-          new = '''    fn wheel_by(&mut self, d: f64) {
-          if self.wm != WheelMode::Speed {
-              if !self.has_audio {
-                  self.platter_deg += d;
-                  return;
-              }
-              if !(self.tape() && self.has_audio) {
-                  let t = self.time();
-                  self.seek(t + d / 12.0);
-              }
-          } else {
-              self.platter_deg += d;
-              self.acc = (self.acc * 2f64.powf(d / 360.0)).clamp(SMIN, SMAX);
-              let a = self.acc;
-              self.set_speed(a);
-          }
-      }'''
-          if old not in t:
-              raise SystemExit('wheel_by block not found')
-          t = t.replace(old, new)
-          old = '''    pub fn wheel_scroll(&mut self, dy: f64) {
-          if self.wm != WheelMode::Speed {
-              let t = self.time();
-              self.seek(t + dy / 40.0);
-          } else {
-              self.acc = self.speed();
-              self.nudge(if dy < 0.0 { 1.0 } else { -1.0 });
-              self.platter_deg -= dy / 4.0;
-          }
-      }'''
-          new = '''    pub fn wheel_scroll(&mut self, dy: f64) {
-          if self.wm != WheelMode::Speed {
-              if self.has_audio {
-                  let t = self.time();
-                  self.seek(t + dy / 40.0);
-              }
-          } else {
-              self.acc = self.speed();
-              self.nudge(if dy < 0.0 { 1.0 } else { -1.0 });
-              self.platter_deg -= dy / 4.0;
-          }
-      }'''
-          if old not in t:
-              raise SystemExit('wheel_scroll block not found')
-          t = t.replace(old, new)
-          Path('/tmp/player_out.rs').write_text(t)
-          print('ok', len(t))
-          ENDSCRIPT
-
-      - name: Commit
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git show origin/main:rust/tp7-core/src/player.rs > rust/tp7-core/src/player.rs
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
           git add rust/tp7-core/src/player.rs
-          if git diff --staged --quiet; then
-            echo No changes
-          else
-            git commit -m "fix: player safe seek/wheel with no audio (from main)"
-            git push origin rust-native-port
-          fi
+          git commit -m "fix: restore player.rs from main" || exit 0
+          git push origin rust-native-port
