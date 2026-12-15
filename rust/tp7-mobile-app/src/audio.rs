@@ -86,16 +86,22 @@ impl Out {
         #[cfg(target_os = "android")]
         {
             // Pull-clock so the engine advances; wire AAudio/Oboe later for real output.
-            let rate = self.rate;
-            let ch = self.channels;
-            std::thread::spawn(move || {
-                let n = (rate / 50) as usize;
-                let mut buf = vec![0f32; n * ch];
-                loop {
-                    eng.render(&mut buf, ch);
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            });
+            let rate = self.rate.max(8000);
+            let ch = self.channels.max(1);
+            std::thread::Builder::new()
+                .name("tp7-audio".into())
+                .spawn(move || {
+                    let n = ((rate / 50) as usize).max(64);
+                    let mut buf = vec![0f32; n * ch];
+                    loop {
+                        // Never panic the audio thread.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            eng.render(&mut buf, ch);
+                        }));
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                })
+                .map_err(|e| e.to_string())?;
             Ok(())
         }
     }

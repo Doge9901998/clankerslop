@@ -23,9 +23,10 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 cpal = "0.15"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
+# Match egui hello_android: native-activity is what cargo-apk wires by default.
 [target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "android-game-activity"] }
-winit = { version = "0.30", default-features = false, features = ["android-game-activity"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 android_logger = "0.14"
 
 [package.metadata.android]

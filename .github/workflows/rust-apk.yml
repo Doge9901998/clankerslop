@@ -34,8 +34,11 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Install cargo-apk
-        run: cargo install cargo-apk --locked || cargo install cargo-apk
+      - name: Install cargo-apk (patched, matches egui hello_android)
+        run: |
+          # Upstream cargo-apk had a Bin/Cdylib bug; egui docs pin a fixed rev.
+          cargo install --git https://github.com/parasyte/cargo-apk.git --rev 282639508eeed7d73f2e1eaeea042da2716436d5 cargo-apk \
+            || cargo install cargo-apk
 
       - name: Fixed signing key (same as Capacitor builds)
         env:
@@ -63,13 +66,13 @@ jobs:
         run: |
           set -e
           set +e
-          (cd tp7-mobile-app && cargo apk build --release) 2>&1 | tee /tmp/apk-build.log
+          (cd tp7-mobile-app && cargo apk build --release --lib) 2>&1 | tee /tmp/apk-build.log
           set -e
-          APK=$(find . -path '*/release/apk/*.apk' -o -name 'tp7.apk' 2>/dev/null | head -1)
+          APK=$(find . -path '*/release/apk/*.apk' 2>/dev/null | head -1)
           if [ -z "$APK" ]; then
-            APK=$(find . -name '*.apk' 2>/dev/null | head -1)
+            APK=$(find . -name 'tp7.apk' -o -name '*.apk' 2>/dev/null | head -1)
           fi
-          test -n "$APK" || { echo "::error::no APK produced"; tail -120 /tmp/apk-build.log; exit 1; }
+          test -n "$APK" || { echo "::error::no APK produced"; tail -150 /tmp/apk-build.log; exit 1; }
           cp "$APK" "$GITHUB_WORKSPACE/tp7-rust.apk"
           ls -la "$GITHUB_WORKSPACE/tp7-rust.apk"
 
@@ -94,19 +97,12 @@ jobs:
           path: tp7.apk
           if-no-files-found: error
 
-      # Releases page is easier to download from than Actions artifacts (which need login).
-      - uses: softprops/action-gh-release@v2
+      - name: Publish prerelease (optional download)
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: rust-apk-${{ github.run_number }}
-          target_commitish: ${{ github.sha }}
           name: Rust APK ${{ github.run_number }}
           prerelease: true
-          body: |
-            Native Rust TP-7 APK (`dev.tp7.player`), signed with the same
-            `android-overrides/debug.keystore` as the Capacitor builds.
-
-            Branch: `rust-native-port`
           files: tp7.apk
+          target_commitish: ${{ github.sha }}
           fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
