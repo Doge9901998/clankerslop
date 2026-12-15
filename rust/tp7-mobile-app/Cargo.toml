@@ -4,11 +4,6 @@ version = "0.1.0"
 edition = "2021"
 description = "TP-7 phone UI + streaming engine (low RAM)"
 
-[lib]
-name = "tp7_mobile_app"
-crate-type = ["rlib", "cdylib"]
-path = "src/lib.rs"
-
 [[bin]]
 name = "tp7-mobile"
 path = "src/main.rs"
@@ -31,6 +26,8 @@ android_logger = "0.14"
 package = "dev.tp7.player"
 apk_name = "tp7"
 build_targets = ["aarch64-linux-android"]
+min_sdk_version = 24
+target_sdk_version = 34
 
 [package.metadata.android.application]
 label = "TP-7"
