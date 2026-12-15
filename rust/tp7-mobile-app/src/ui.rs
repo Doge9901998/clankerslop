@@ -1,17 +1,21 @@
 //! Compact TP-7 device UI for phones (black edition look).
 use crate::audio;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke};
-use std::path::PathBuf;
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tp7_mobile::{start_stream, MobileEngine, StreamHandle};
 
 const ORANGE: Color32 = Color32::from_rgb(0xff, 0x4f, 0x12);
-const BODY: Color32 = Color32::from_rgb(28, 28, 28);
-const BODY_HI: Color32 = Color32::from_rgb(48, 48, 48);
-const OLED_BG: Color32 = Color32::from_rgb(8, 8, 8);
-const OLED_FG: Color32 = Color32::from_rgb(230, 230, 230);
-const KEY: Color32 = Color32::from_rgb(36, 36, 36);
+const BODY: Color32 = Color32::from_rgb(22, 22, 22);
+const BODY_EDGE: Color32 = Color32::from_rgb(8, 8, 8);
+const BODY_HI: Color32 = Color32::from_rgb(42, 42, 42);
+const OLED_BG: Color32 = Color32::from_rgb(6, 6, 6);
+const OLED_FG: Color32 = Color32::from_rgb(235, 235, 235);
+const KEY: Color32 = Color32::from_rgb(32, 32, 32);
+const KEY_EDGE: Color32 = Color32::from_rgb(14, 14, 14);
+const MUTED: Color32 = Color32::from_rgb(140, 140, 140);
+const PANEL_BG: Color32 = Color32::from_rgb(14, 14, 14);
 
 pub struct MobileApp {
     eng: Arc<MobileEngine>,
@@ -28,21 +32,21 @@ pub struct MobileApp {
     last_pause: Option<Instant>,
     released: bool,
     audio_started: bool,
+    show_list: bool,
 }
 
 impl MobileApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Keep boot minimal: no threads until first frame after GL is up.
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let out = audio::open();
         let eng = Arc::new(MobileEngine::new(out.rate));
-        Self {
+        let mut app = Self {
             eng,
             out,
             stream: None,
             tracks: vec![],
             cur: None,
-            msg: "TP-7 Native".into(),
+            msg: "OPEN or SCAN".into(),
             motor_on: false,
             motor_anim: 1.0,
             motor_target: 1.0,
@@ -51,7 +55,10 @@ impl MobileApp {
             last_pause: None,
             released: false,
             audio_started: false,
-        }
+            show_list: true,
+        };
+        app.scan_music_dirs();
+        app
     }
 
     fn ensure_audio(&mut self) {
@@ -62,6 +69,23 @@ impl MobileApp {
         if let Err(e) = self.out.start(self.eng.clone()) {
             log::warn!("audio start: {e}");
             self.msg = format!("audio: {e}");
+        }
+    }
+
+    fn scan_music_dirs(&mut self) {
+        let roots = music_roots();
+        let mut found = Vec::new();
+        for root in roots {
+            walk_audio(&root, &mut found, 0);
+        }
+        found.sort();
+        found.dedup();
+        if found.is_empty() {
+            self.msg = "No tracks in Music/ — grant storage or OPEN".into();
+        } else {
+            self.msg = format!("Found {} track(s)", found.len());
+            self.tracks = found;
+            self.show_list = true;
         }
     }
 
@@ -103,13 +127,24 @@ impl MobileApp {
         }
         #[cfg(target_os = "android")]
         {
-            self.msg = "Put files in Music/; SAF picker next".into();
+            // NativeActivity has no SAF yet — rescan common folders.
+            self.scan_music_dirs();
+            if self.tracks.is_empty() {
+                self.msg = "Put audio in Music or Download, then SCAN".into();
+            } else {
+                self.show_list = true;
+            }
         }
     }
 
     fn toggle_play(&mut self) {
         self.ensure_audio();
         if self.cur.is_none() {
+            if !self.tracks.is_empty() {
+                let p = self.tracks[0].clone();
+                self.load(p);
+                return;
+            }
             self.open_picker();
             return;
         }
@@ -155,7 +190,6 @@ impl MobileApp {
 
 impl eframe::App for MobileApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Start silent audio clock once the first frame renders (GL is live).
         self.ensure_audio();
 
         let dt = ctx.input(|i| i.unstable_dt) as f64;
@@ -166,7 +200,7 @@ impl eframe::App for MobileApp {
                 if !self.released && t0.elapsed() > Duration::from_secs(20) {
                     self.eng.release_window();
                     self.released = true;
-                    self.msg = format!("{} (RAM released)", self.eng.title());
+                    self.msg = format!("{} · RAM free", self.eng.title());
                 }
             }
         } else {
@@ -175,7 +209,7 @@ impl eframe::App for MobileApp {
         }
 
         if self.eng.is_playing() {
-            self.wheel_angle = self.eng.position_secs() * 30.0;
+            self.wheel_angle = self.eng.position_secs() * 36.0;
         }
 
         if self.eng.took_ended() {
@@ -183,97 +217,136 @@ impl eframe::App for MobileApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(12, 12, 12)))
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(10, 10, 10)))
             .show(ctx, |ui| {
-                let h = ui.available_height();
-                let w = ui.available_width();
-                let device_h = (h * 0.72).min(w * 1.55);
-                let panel_h = h - device_h - 8.0;
+                let full = ui.available_rect_before_wrap();
+                let w = full.width();
+                let h = full.height();
+                // Device face takes most of the phone; panel is a slim strip under it.
+                let device_h = (h * 0.74).min(w * 1.65).max(h * 0.55);
+                let panel_h = (h - device_h - 6.0).max(72.0);
 
                 let (dev_resp, painter) =
                     ui.allocate_painter(vec2(w, device_h), Sense::click_and_drag());
-                let rect = dev_resp.rect.shrink(8.0);
+                let rect = dev_resp.rect.shrink2(vec2(10.0, 6.0));
                 let cq = (rect.width() / 100.0).max(0.5);
 
-                painter.rect_filled(rect, 18.0, BODY);
+                // Chassis
+                painter.rect_filled(rect, 22.0, BODY);
                 painter.rect_stroke(
                     rect,
-                    18.0,
-                    Stroke::new(1.5_f32, Color32::from_rgb(10, 10, 10)),
-                    egui::StrokeKind::Outside,
+                    22.0,
+                    Stroke::new(2.0, BODY_EDGE),
+                    StrokeKind::Outside,
+                );
+                // subtle top bevel
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        pos2(rect.left() + 4.0, rect.top() + 3.0),
+                        pos2(rect.right() - 4.0, rect.top() + 5.0 * cq),
+                    ),
+                    2.0,
+                    Color32::from_rgb(30, 30, 30),
                 );
 
+                // OLED
                 let oled = Rect::from_min_size(
-                    pos2(rect.left() + 12.0 * cq, rect.top() + 8.0 * cq),
-                    vec2(rect.width() - 24.0 * cq, 18.0 * cq),
+                    pos2(rect.left() + 10.0 * cq, rect.top() + 7.0 * cq),
+                    vec2(rect.width() - 20.0 * cq, 16.0 * cq),
                 );
-                painter.rect_filled(oled, 4.0, OLED_BG);
+                painter.rect_filled(oled, 5.0, OLED_BG);
+                painter.rect_stroke(
+                    oled,
+                    5.0,
+                    Stroke::new(1.0, Color32::from_rgb(0, 0, 0)),
+                    StrokeKind::Outside,
+                );
+
                 let title = if self.eng.title().is_empty() {
                     self.msg.clone()
                 } else {
                     self.eng.title()
                 };
                 let t = self.eng.position_secs();
-                let time = format!(
-                    "{:02}:{:02}  {}",
-                    (t / 60.0) as u32,
-                    (t % 60.0) as u32,
-                    if self.eng.is_playing() { "PLAY" } else { "STOP" }
-                );
+                let dur = self.eng.duration_secs();
+                let time = if dur > 0.1 {
+                    format!(
+                        "{:02}:{:02} / {:02}:{:02}  {}",
+                        (t / 60.0) as u32,
+                        (t % 60.0) as u32,
+                        (dur / 60.0) as u32,
+                        (dur % 60.0) as u32,
+                        if self.eng.is_playing() { "PLAY" } else { "STOP" }
+                    )
+                } else {
+                    format!(
+                        "{:02}:{:02}  {}",
+                        (t / 60.0) as u32,
+                        (t % 60.0) as u32,
+                        if self.eng.is_playing() { "PLAY" } else { "STOP" }
+                    )
+                };
                 painter.text(
-                    oled.left_top() + vec2(6.0, 4.0),
+                    oled.left_top() + vec2(8.0, 5.0),
                     Align2::LEFT_TOP,
-                    truncate(&title, 22),
-                    FontId::proportional((11.0 * cq * 0.35).max(10.0)),
+                    truncate(&title, 26),
+                    FontId::proportional((12.0 * cq * 0.38).clamp(11.0, 16.0)),
                     OLED_FG,
                 );
                 painter.text(
-                    oled.left_bottom() + vec2(6.0, -4.0),
+                    oled.left_bottom() + vec2(8.0, -5.0),
                     Align2::LEFT_BOTTOM,
                     time,
-                    FontId::monospace((10.0 * cq * 0.32).max(9.0)),
-                    Color32::from_rgb(180, 180, 180),
+                    FontId::monospace((10.0 * cq * 0.34).clamp(9.0, 13.0)),
+                    MUTED,
                 );
 
+                // Level meters
                 let lvl = self.eng.level();
-                let mx = oled.right() - 6.0;
+                let mx = oled.right() - 8.0;
                 for (i, &lv) in lvl.iter().enumerate() {
-                    let bh = lv * (oled.height() - 6.0);
-                    let x = mx - 8.0 + i as f32 * 4.0;
+                    let bh = lv * (oled.height() - 8.0);
+                    let x = mx - 10.0 + i as f32 * 5.0;
                     painter.rect_filled(
                         Rect::from_min_max(
-                            pos2(x, oled.bottom() - 3.0 - bh),
-                            pos2(x + 3.0, oled.bottom() - 3.0),
+                            pos2(x, oled.bottom() - 4.0 - bh),
+                            pos2(x + 3.5, oled.bottom() - 4.0),
                         ),
-                        0.0,
+                        1.0,
                         ORANGE,
                     );
                 }
 
-                let dot_c = pos2(rect.center().x, oled.bottom() + 10.0 * cq);
-                let dr = 3.2 * cq;
+                // Indicator LED (5-tap MOTOR)
+                let dot_c = pos2(rect.center().x, oled.bottom() + 9.0 * cq);
+                let dr = (2.8 * cq).clamp(5.0, 10.0);
                 let motor_col = if self.motor_on {
                     Color32::from_rgb(0x40, 0x90, 0xff)
                 } else if self.eng.is_playing() {
-                    Color32::from_rgb(0xc0, 0xc0, 0xc0)
+                    Color32::from_rgb(0xd0, 0xd0, 0xd0)
                 } else {
-                    Color32::from_rgb(0x60, 0x60, 0x60)
+                    Color32::from_rgb(0x55, 0x55, 0x55)
                 };
                 if self.motor_on {
                     painter.circle_filled(
                         dot_c,
-                        dr + 3.0,
-                        Color32::from_rgba_unmultiplied(0x40, 0x90, 0xff, 50),
+                        dr + 4.0,
+                        Color32::from_rgba_unmultiplied(0x40, 0x90, 0xff, 55),
                     );
                 }
                 painter.circle_filled(dot_c, dr, motor_col);
+                painter.circle_stroke(
+                    dot_c,
+                    dr,
+                    Stroke::new(1.0, Color32::from_rgb(20, 20, 20)),
+                );
                 let dot_r = ui.interact(
-                    Rect::from_center_size(dot_c, vec2(dr * 5.0, dr * 5.0)),
+                    Rect::from_center_size(dot_c, vec2(dr * 6.0, dr * 6.0)),
                     ui.id().with("mdot"),
                     Sense::click(),
                 );
                 if dot_r.clicked() {
-                    self.dot_taps.retain(|t| t.elapsed().as_millis() < 2000);
+                    self.dot_taps.retain(|t| t.elapsed().as_millis() < 2200);
                     self.dot_taps.push(Instant::now());
                     if self.dot_taps.len() >= 5 {
                         self.dot_taps.clear();
@@ -291,74 +364,109 @@ impl eframe::App for MobileApp {
                     }
                 }
 
-                let wc = pos2(rect.center().x, rect.top() + 48.0 * cq);
-                let wr = 22.0 * cq;
-                painter.circle_filled(wc, wr + 2.0, Color32::from_rgb(12, 12, 12));
-                painter.circle_filled(wc, wr, Color32::from_rgb(22, 22, 22));
+                // Platter
+                let wc = pos2(rect.center().x, rect.top() + 46.0 * cq);
+                let wr = (20.0 * cq).min(rect.width() * 0.28);
+                // outer rings
+                painter.circle_filled(wc, wr + 4.0, Color32::from_rgb(10, 10, 10));
+                painter.circle_filled(wc, wr + 1.5, Color32::from_rgb(18, 18, 18));
+                painter.circle_filled(wc, wr, Color32::from_rgb(26, 26, 26));
                 painter.circle_stroke(
                     wc,
                     wr,
-                    Stroke::new(1.2_f32, Color32::from_rgb(8, 8, 8)),
+                    Stroke::new(1.5, Color32::from_rgb(6, 6, 6)),
+                );
+                // inner groove ring
+                painter.circle_stroke(
+                    wc,
+                    wr * 0.72,
+                    Stroke::new(1.0, Color32::from_rgb(40, 40, 40)),
+                );
+                painter.circle_stroke(
+                    wc,
+                    wr * 0.45,
+                    Stroke::new(1.0, Color32::from_rgb(35, 35, 35)),
                 );
                 let ang = self.wheel_angle.to_radians() as f32;
-                let arm = pos2(wc.x + ang.cos() * wr * 0.72, wc.y + ang.sin() * wr * 0.72);
+                let arm = pos2(
+                    wc.x + ang.cos() * wr * 0.78,
+                    wc.y + ang.sin() * wr * 0.78,
+                );
                 painter.line_segment(
                     [wc, arm],
-                    Stroke::new(2.0_f32, Color32::from_rgb(70, 70, 70)),
+                    Stroke::new(2.5, Color32::from_rgb(90, 90, 90)),
                 );
-                painter.circle_filled(wc, wr * 0.18, Color32::from_rgb(8, 8, 8));
+                painter.circle_filled(wc, wr * 0.14, Color32::from_rgb(8, 8, 8));
+                painter.circle_stroke(
+                    wc,
+                    wr * 0.14,
+                    Stroke::new(1.0, Color32::from_rgb(50, 50, 50)),
+                );
 
                 let wresp = ui.interact(
-                    Rect::from_center_size(wc, vec2(wr * 2.2, wr * 2.2)),
+                    Rect::from_center_size(wc, vec2(wr * 2.3, wr * 2.3)),
                     ui.id().with("wheel"),
                     Sense::click_and_drag(),
                 );
                 if wresp.dragged() {
                     let d = ctx.input(|i| i.pointer.delta());
-                    let delta = d.x as f64 * 0.08;
+                    // angular-ish: horizontal drag scrubs
+                    let delta = d.x as f64 * 0.06 - d.y as f64 * 0.02;
                     if self.eng.window_bytes() > 0 {
                         let t = (self.eng.position_secs() + delta).max(0.0);
                         self.eng.seek_secs(t);
                     }
-                    self.wheel_angle += d.x as f64;
+                    self.wheel_angle += d.x as f64 * 1.2;
                 }
 
+                // Speed readout
                 painter.text(
-                    pos2(rect.center().x, wc.y + wr + 6.0 * cq),
+                    pos2(rect.center().x, wc.y + wr + 5.5 * cq),
                     Align2::CENTER_TOP,
-                    format!("{:.2}×", self.eng.speed()),
-                    FontId::proportional((9.0 * cq * 0.3).max(9.0)),
-                    Color32::from_rgb(160, 160, 160),
+                    format!(
+                        "{:.2}×{}",
+                        self.eng.speed(),
+                        if self.eng.reverse() { "  REV" } else { "" }
+                    ),
+                    FontId::proportional((9.5 * cq * 0.32).clamp(9.0, 13.0)),
+                    MUTED,
                 );
 
-                let ky = rect.bottom() - 18.0 * cq;
-                let kw = rect.width() * 0.28;
-                let gap = rect.width() * 0.04;
+                // Transport keys
+                let ky = rect.bottom() - 15.0 * cq;
+                let kw = rect.width() * 0.26;
+                let gap = rect.width() * 0.035;
                 let keys = [
-                    ("OPEN", Color32::from_rgb(200, 200, 200)),
+                    ("OPEN", Color32::from_rgb(210, 210, 210)),
                     (
                         if self.eng.is_playing() { "PAUSE" } else { "PLAY" },
                         ORANGE,
                     ),
-                    ("STOP", Color32::from_rgb(200, 200, 200)),
+                    ("STOP", Color32::from_rgb(210, 210, 210)),
                 ];
                 let start_x = rect.center().x - (kw * 1.5 + gap);
                 for (i, (label, col)) in keys.iter().enumerate() {
                     let x = start_x + i as f32 * (kw + gap);
                     let kr =
-                        Rect::from_min_size(pos2(x, ky - 8.0 * cq), vec2(kw, 12.0 * cq));
+                        Rect::from_min_size(pos2(x, ky - 7.5 * cq), vec2(kw, 11.0 * cq));
                     let r = ui.interact(kr, ui.id().with(*label), Sense::click());
                     let fill = if r.is_pointer_button_down_on() {
                         BODY_HI
                     } else {
                         KEY
                     };
-                    painter.rect_filled(kr, 3.0, fill);
+                    painter.rect_filled(kr, 4.0, fill);
+                    painter.rect_stroke(
+                        kr,
+                        4.0,
+                        Stroke::new(1.0, KEY_EDGE),
+                        StrokeKind::Outside,
+                    );
                     painter.text(
                         kr.center(),
                         Align2::CENTER_CENTER,
                         *label,
-                        FontId::proportional((10.0 * cq * 0.32).max(10.0)),
+                        FontId::proportional((10.5 * cq * 0.33).clamp(10.0, 14.0)),
                         *col,
                     );
                     if r.clicked() {
@@ -376,59 +484,108 @@ impl eframe::App for MobileApp {
                     }
                 }
 
+                // ---- Control panel ----
                 ui.add_space(4.0);
                 egui::Frame::NONE
-                    .fill(Color32::from_rgb(18, 18, 18))
-                    .inner_margin(10.0)
+                    .fill(PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(12, 10))
                     .show(ui, |ui| {
-                        ui.set_min_height(panel_h.max(80.0));
-                        ui.horizontal(|ui| {
-                            if ui.button("OPEN FILES").clicked() {
+                        ui.set_min_height(panel_h);
+                        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_sized([72.0, 32.0], egui::Button::new("SCAN"))
+                                .on_hover_text("Rescan Music / Download")
+                                .clicked()
+                            {
+                                self.scan_music_dirs();
+                            }
+                            if ui
+                                .add_sized([72.0, 32.0], egui::Button::new("OPEN"))
+                                .clicked()
+                            {
                                 self.open_picker();
                             }
-                            if ui.button("REV").clicked() {
+                            if ui
+                                .add_sized([56.0, 32.0], egui::Button::new("REV"))
+                                .clicked()
+                            {
                                 let r = !self.eng.reverse();
                                 self.eng.set_reverse(r);
-                                self.msg = if r { "REVERSE".into() } else { "FORWARD".into() };
+                                self.msg =
+                                    if r { "REVERSE".into() } else { "FORWARD".into() };
                             }
-                            if ui.button("SLOW").clicked() {
+                            if ui
+                                .add_sized([56.0, 32.0], egui::Button::new("SLOW"))
+                                .clicked()
+                            {
                                 self.eng.set_speed((self.eng.speed() / 1.122).max(0.25));
                             }
-                            if ui.button("FAST").clicked() {
+                            if ui
+                                .add_sized([56.0, 32.0], egui::Button::new("FAST"))
+                                .clicked()
+                            {
                                 self.eng.set_speed((self.eng.speed() * 1.122).min(4.0));
                             }
+                            if ui
+                                .add_sized(
+                                    [56.0, 32.0],
+                                    egui::Button::new(if self.show_list {
+                                        "HIDE"
+                                    } else {
+                                        "LIST"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                self.show_list = !self.show_list;
+                            }
                         });
-                        ui.add_space(4.0);
+
+                        ui.add_space(2.0);
                         ui.label(
                             egui::RichText::new(format!(
-                                "{}  ·  window {:.1} MB{}",
+                                "{}  ·  {:.1} MB{}",
                                 self.msg,
                                 self.eng.window_bytes() as f64 / (1024.0 * 1024.0),
                                 if self.motor_on { "  ·  MOTOR" } else { "" }
                             ))
-                            .small()
-                            .color(Color32::from_rgb(160, 160, 160)),
+                            .size(12.0)
+                            .color(MUTED),
                         );
-                        ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(panel_h.max(60.0) - 50.0)
-                            .show(ui, |ui| {
-                                let mut load_i = None;
-                                for (i, p) in self.tracks.iter().enumerate() {
-                                    let name = p
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().to_string())
-                                        .unwrap_or_else(|| p.display().to_string());
-                                    let sel = self.cur == Some(i);
-                                    if ui.selectable_label(sel, name).clicked() {
-                                        load_i = Some(i);
+
+                        if self.show_list {
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical()
+                                .max_height((panel_h - 90.0).max(48.0))
+                                .show(ui, |ui| {
+                                    if self.tracks.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "No tracks — put files in Music/ or Download/",
+                                            )
+                                            .weak(),
+                                        );
                                     }
-                                }
-                                if let Some(i) = load_i {
-                                    let path = self.tracks[i].clone();
-                                    self.load(path);
-                                }
-                            });
+                                    let mut load_i = None;
+                                    for (i, p) in self.tracks.iter().enumerate() {
+                                        let name = p
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| p.display().to_string());
+                                        let sel = self.cur == Some(i);
+                                        let text = format!("{:02}  {}", i + 1, name);
+                                        if ui.selectable_label(sel, text).clicked() {
+                                            load_i = Some(i);
+                                        }
+                                    }
+                                    if let Some(i) = load_i {
+                                        let path = self.tracks[i].clone();
+                                        self.load(path);
+                                    }
+                                });
+                        }
                     });
             });
 
@@ -442,4 +599,72 @@ fn truncate(s: &str, n: usize) -> String {
         t.push('…');
     }
     t
+}
+
+fn music_roots() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    #[cfg(target_os = "android")]
+    {
+        for s in [
+            "/storage/emulated/0/Music",
+            "/storage/emulated/0/Download",
+            "/sdcard/Music",
+            "/sdcard/Download",
+            "/storage/emulated/0/Podcasts",
+        ] {
+            let p = PathBuf::from(s);
+            if p.is_dir() {
+                v.push(p);
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(h) = dirs_next_home() {
+            for sub in ["Music", "Downloads", "Download"] {
+                let p = h.join(sub);
+                if p.is_dir() {
+                    v.push(p);
+                }
+            }
+        }
+    }
+    v
+}
+
+#[cfg(not(target_os = "android"))]
+fn dirs_next_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+fn is_audio(path: &Path) -> bool {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "aiff" | "aif") => true,
+        _ => false,
+    }
+}
+
+fn walk_audio(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
+    if depth > 4 {
+        return;
+    }
+    let rd = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk_audio(&p, out, depth + 1);
+        } else if is_audio(&p) {
+            out.push(p);
+        }
+    }
 }
