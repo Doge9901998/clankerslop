@@ -1,26 +1,25 @@
-//! Audio output. Desktop uses cpal; Android uses a silent render clock until cpal-oboe is wired.
+//! Audio output. Desktop: cpal. Android: silent clock until Oboe/cpal-android is wired.
 use std::sync::Arc;
 use tp7_mobile::MobileEngine;
 
 pub struct Out {
     pub rate: u32,
     pub channels: usize,
+    #[allow(dead_code)]
     keep: Option<Box<dyn std::any::Any>>,
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn open() -> Out {
-    #[cfg(feature = "desktop")]
-    {
-        use cpal::traits::{DeviceTrait, HostTrait};
-        let host = cpal::default_host();
-        if let Some(dev) = host.default_output_device() {
-            if let Ok(cfg) = dev.default_output_config() {
-                return Out {
-                    rate: cfg.sample_rate().0,
-                    channels: cfg.channels() as usize,
-                    keep: None,
-                };
-            }
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    if let Some(dev) = host.default_output_device() {
+        if let Ok(cfg) = dev.default_output_config() {
+            return Out {
+                rate: cfg.sample_rate().0,
+                channels: cfg.channels() as usize,
+                keep: None,
+            };
         }
     }
     Out {
@@ -30,9 +29,18 @@ pub fn open() -> Out {
     }
 }
 
+#[cfg(target_os = "android")]
+pub fn open() -> Out {
+    Out {
+        rate: 48000,
+        channels: 2,
+        keep: None,
+    }
+}
+
 impl Out {
     pub fn start(&mut self, eng: Arc<MobileEngine>) -> Result<(), String> {
-        #[cfg(feature = "desktop")]
+        #[cfg(not(target_os = "android"))]
         {
             use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
             use cpal::SampleFormat as F;
@@ -46,7 +54,6 @@ impl Out {
             let ch = self.channels;
             let conf: cpal::StreamConfig = cfg.config();
             let err_fn = |e| eprintln!("audio error: {e}");
-
             macro_rules! build {
                 ($t:ty, $conv:expr) => {{
                     let eng = eng.clone();
@@ -65,13 +72,10 @@ impl Out {
                     )
                 }};
             }
-
             let stream = match cfg.sample_format() {
                 F::F32 => build!(f32, |s: f32| s),
                 F::I16 => build!(i16, |s: f32| (s.clamp(-1.0, 1.0) * 32767.0) as i16),
-                F::U16 => {
-                    build!(u16, |s: f32| ((s.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16)
-                }
+                F::U16 => build!(u16, |s: f32| ((s.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16),
                 f => return Err(format!("unsupported format {f:?}")),
             }
             .map_err(|e| e.to_string())?;
@@ -79,18 +83,20 @@ impl Out {
             self.keep = Some(Box::new(stream));
             return Ok(());
         }
-
-        // Android / no-cpal: pump the engine on a timer so meters / end detection still run.
-        let rate = self.rate;
-        let ch = self.channels;
-        std::thread::spawn(move || {
-            let n = (rate / 50) as usize;
-            let mut buf = vec![0f32; n * ch];
-            loop {
-                eng.render(&mut buf, ch);
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        });
-        Ok(())
+        #[cfg(target_os = "android")]
+        {
+            // Pull-clock so the engine advances; wire AAudio/Oboe later for real output.
+            let rate = self.rate;
+            let ch = self.channels;
+            std::thread::spawn(move || {
+                let n = (rate / 50) as usize;
+                let mut buf = vec![0f32; n * ch];
+                loop {
+                    eng.render(&mut buf, ch);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            });
+            Ok(())
+        }
     }
 }

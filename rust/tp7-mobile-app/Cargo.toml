@@ -4,39 +4,43 @@ version = "0.1.0"
 edition = "2021"
 description = "TP-7 phone UI + streaming engine (low RAM)"
 
-[lib]
-name = "tp7_mobile_app"
-crate-type = ["rlib", "cdylib"]
-path = "src/lib.rs"
-
 [[bin]]
 name = "tp7-mobile"
 path = "src/main.rs"
-required-features = ["desktop"]
 
 [dependencies]
 tp7-mobile = { path = "../tp7-mobile" }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 log = "0.4"
 
-cpal = { version = "0.15", optional = true }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"], optional = true }
-android_logger = { version = "0.14", optional = true }
+# Desktop only
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+cpal = "0.15"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
-[features]
-default = ["desktop"]
-desktop = ["eframe/x11", "eframe/wayland", "dep:cpal", "dep:rfd"]
-android = ["eframe/android-game-activity", "dep:android_logger"]
+# Android
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "android-game-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-game-activity"] }
+android_logger = "0.14"
+ndk-glue = "0.7"
 
 [package.metadata.android]
 package = "dev.tp7.player"
 apk_name = "tp7"
-app_name = "TP-7"
+# Match Capacitor app so updates can install over the old APK when signed the same way.
 build_targets = ["aarch64-linux-android"]
 
 [package.metadata.android.application]
 label = "TP-7"
 theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+
+[package.metadata.android.signing.release]
+path = "../../android-overrides/debug.keystore"
+keystore_password = "android"
+key_alias = "androiddebugkey"
+key_password = "android"
 
 [package.metadata.android.signing.debug]
 path = "../../android-overrides/debug.keystore"
