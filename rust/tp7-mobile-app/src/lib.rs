@@ -19,11 +19,17 @@ pub fn run_desktop() -> eframe::Result {
     )
 }
 
-/// cargo-apk / android-activity entry.
-/// ABI must be the Rust ABI (not extern "C").
+/// Android NativeActivity entry.
+///
+/// System NativeActivity dlopens this .so and resolves `ANativeActivity_onCreate`
+/// (provided by the `android-activity` crate with the `native-activity` feature).
+/// That glue then calls this `android_main`.
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    // Force the android-activity native-activity glue into the final .so so
+    // ANativeActivity_onCreate is an exported symbol (fixes UnsatisfiedLinkError).
+    use android_activity as _;
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
     android_logger::init_once(
@@ -33,26 +39,16 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     );
     log::info!("tp7 android_main");
 
-    // eframe 0.31 docs list event_loop_builder (android_app is not always on NativeOptions).
-    // hello_android uses android_app when present; we set both paths for safety.
-    let mut options = eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("TP-7"),
         event_loop_builder: Some(Box::new(move |builder| {
             builder.with_android_app(app);
         })),
         renderer: eframe::Renderer::Glow,
         hardware_acceleration: eframe::HardwareAcceleration::Preferred,
+        shader_version: Some(eframe::egui_glow::ShaderVersion::Es100),
         ..Default::default()
     };
-
-    // Prefer ES2 shaders on Android GLES drivers that choke on desktop GLSL.
-    options.shader_version = Some(eframe::egui_glow::ShaderVersion::Es100);
-
-    // If this build of eframe still has android_app, set it too (ignored if not).
-    #[allow(unused_assignments)]
-    {
-        // kept for future eframe versions that only read android_app
-    }
 
     match eframe::run_native(
         "TP-7",

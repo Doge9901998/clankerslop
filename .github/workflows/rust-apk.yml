@@ -1,7 +1,6 @@
 name: Rust Android APK
 
 # Package id dev.tp7.player + android-overrides/debug.keystore (androiddebugkey / android)
-# — same signing identity as Capacitor/Electron Android APKs.
 on:
   workflow_dispatch:
   push:
@@ -34,13 +33,12 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Install cargo-apk (patched, matches egui hello_android)
+      - name: Install cargo-apk (patched)
         run: |
-          # Upstream cargo-apk had a Bin/Cdylib bug; egui docs pin a fixed rev.
           cargo install --git https://github.com/parasyte/cargo-apk.git --rev 282639508eeed7d73f2e1eaeea042da2716436d5 cargo-apk \
             || cargo install cargo-apk
 
-      - name: Fixed signing key (same as Capacitor builds)
+      - name: Fixed signing key
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
@@ -76,7 +74,25 @@ jobs:
           cp "$APK" "$GITHUB_WORKSPACE/tp7-rust.apk"
           ls -la "$GITHUB_WORKSPACE/tp7-rust.apk"
 
-      - name: Re-sign with fixed keystore (match old Electron/Capacitor APKs)
+      - name: Verify .so exports ANativeActivity_onCreate
+        run: |
+          set -e
+          # Pull the .so out of the APK and nm it
+          unzip -o tp7-rust.apk 'lib/arm64-v8a/*.so' -d /tmp/apkso
+          SO=$(find /tmp/apkso -name '*.so' | head -1)
+          echo "Checking $SO"
+          # llvm-nm or nm from NDK
+          NM=$(find "$ANDROID_NDK_ROOT" -name 'llvm-nm' | head -1)
+          if [ -z "$NM" ]; then NM=nm; fi
+          "$NM" -D --defined-only "$SO" 2>/dev/null | tee /tmp/syms.txt | head -50
+          if ! grep -q 'ANativeActivity_onCreate' /tmp/syms.txt; then
+            echo "::error::ANativeActivity_onCreate not exported — NativeActivity will UnsatisfiedLinkError"
+            "$NM" -D "$SO" | head -80 || true
+            exit 1
+          fi
+          echo "OK: ANativeActivity_onCreate is present"
+
+      - name: Re-sign with fixed keystore
         run: |
           set -e
           AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
@@ -89,7 +105,7 @@ jobs:
           "$AS" verify --print-certs tp7.apk | tee /tmp/cert.txt
           WANT=$(keytool -list -keystore "$KS" -storepass android -alias androiddebugkey | grep -o 'SHA-256): .*' | sed 's/SHA-256): //' | tr -d ':' | tr 'A-F' 'a-f')
           grep -qi "$WANT" /tmp/cert.txt || { echo "::error::APK not signed with fixed key"; cat /tmp/cert.txt; exit 1; }
-          echo "Signed OK with fixed debug.keystore (same as Capacitor builds)"
+          echo "Signed OK"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -97,7 +113,7 @@ jobs:
           path: tp7.apk
           if-no-files-found: error
 
-      - name: Publish prerelease (optional download)
+      - name: Publish prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: rust-apk-${{ github.run_number }}
