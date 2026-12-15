@@ -23,12 +23,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
-      - name: Engine, player and decoder tests
+      - name: Engine, player, decoder, mobile tests
         working-directory: rust
         shell: bash
         run: |
           set +e
-          cargo test -p tp7-core -p tp7-decode --release 2>&1 | tee test.log
+          cargo test -p tp7-core -p tp7-decode -p tp7-mobile --release 2>&1 | tee test.log
           code=${PIPESTATUS[0]}
           grep -E "panicked|FAILED|^error|failed" -A3 test.log | head -30 | while IFS= read -r l; do echo "::error::$l"; done
           exit $code
@@ -48,7 +48,6 @@ jobs:
           TP7_TAG: rs-${{ github.run_number }}
         run: |
           export TP7_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          # package may be tp7 or tp7-app depending on branch
           if cargo metadata --no-deps --format-version 1 | grep -q '"name":"tp7-app"'; then
             cargo build --release -p tp7-app
           else
