@@ -1,12 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["tp7-core", "tp7-decode", "tp7-mobile", "tp7-app"]
-
-[workspace.package]
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
-authors = ["tp7-port"]
+members = ["tp7-core", "tp7-decode", "tp7-app", "tp7-mobile"]
 
 [profile.release]
 opt-level = 3

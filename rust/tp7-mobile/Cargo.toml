@@ -1,14 +1,10 @@
 [package]
 name = "tp7-mobile"
-version.workspace = true
-edition.workspace = true
+version = "0.1.0"
+edition = "2021"
 description = "Memory-safe streaming TP-7 engine for Android / iOS"
 
 [dependencies]
-tp7-core = { path = "../tp7-core" }
-log = "0.4"
-thiserror = "1"
 parking_lot = "0.12"
-
-[features]
-default = []
+thiserror = "1"
+log = "0.4"
