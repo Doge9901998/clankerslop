@@ -32,7 +32,8 @@ jobs:
 
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-34 build-tools;34.0.0 ndk;26.3.11579264'
+          # cargo-apk 0.10 defaults to platform 30
+          packages: 'platform-tools platforms;android-30 platforms;android-34 build-tools;34.0.0 build-tools;30.0.3 ndk;26.3.11579264'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -62,8 +63,6 @@ jobs:
       - name: Bump crate version for versionCode (run number)
         working-directory: rust/tp7-mobile-app
         run: |
-          # cargo-apk maps package.version -> versionName and derives versionCode
-          # Use 0.run_number.0 so each CI build is a higher code than the last.
           sed -i -E "s/^version = \".*\"/version = \"0.${{ github.run_number }}.0\"/" Cargo.toml
           grep '^version' Cargo.toml
 
@@ -75,7 +74,7 @@ jobs:
           cargo apk build -p tp7-mobile-app --release --no-default-features --features android 2>&1 | tee /tmp/apk-build.log
           find . -name '*.apk' -type f 2>/dev/null | tee /tmp/apk-list.txt
           APK=$(find . -name '*.apk' -type f | head -1)
-          test -n "$APK" || { echo "::error::no APK produced"; tail -150 /tmp/apk-build.log; exit 1; }
+          test -n "$APK" || { echo "::error::no APK produced"; tail -200 /tmp/apk-build.log; exit 1; }
           cp "$APK" "$GITHUB_WORKSPACE/tp7-unsigned.apk"
           ls -la "$GITHUB_WORKSPACE/tp7-unsigned.apk"
 
