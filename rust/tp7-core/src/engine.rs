@@ -7,14 +7,17 @@ pub const SMIN: f64 = 0.001;
 pub const SMAX: f64 = 1.0e4;
 pub const PMAX: f64 = 240.0;
 
-/// Decoded audio, interleaved f32.
+/// Decoded audio, interleaved 16-bit (half the memory of f32; plenty for playback).
 pub struct Audio {
     pub channels: usize,
     pub rate: u32,
-    pub data: Vec<f32>,
+    pub data: Vec<i16>,
 }
 
 impl Audio {
+    pub fn from_f32(channels: usize, rate: u32, s: &[f32]) -> Self {
+        Audio { channels, rate, data: s.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16).collect() }
+    }
     pub fn frames(&self) -> usize {
         if self.channels == 0 { 0 } else { self.data.len() / self.channels }
     }
@@ -25,7 +28,7 @@ impl Audio {
     fn at(&self, i: i64, c: usize) -> f32 {
         let n = self.frames() as i64;
         let i = i.clamp(0, n - 1) as usize;
-        self.data[i * self.channels + c]
+        self.data[i * self.channels + c] as f32 * (1.0 / 32768.0)
     }
     /// Catmull-Rom interpolation at fractional frame x.
     #[inline]

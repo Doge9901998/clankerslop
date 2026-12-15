@@ -1,10 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["tp7-core", "tp7-decode"]
+members = ["tp7-core", "tp7-decode", "tp7-app"]
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"

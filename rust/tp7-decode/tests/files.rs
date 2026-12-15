@@ -12,7 +12,7 @@ fn check(name: &str, args: &[&str], rate: u32) {
     assert_eq!(a.rate, rate, "{name}");
     let d = a.duration();
     assert!((d - 3.0).abs() < 0.1, "{name}: duration {d}");
-    let pk = a.data.iter().fold(0f32, |m, v| m.max(v.abs()));
+    let pk = a.data.iter().fold(0f32, |m, v| m.max((*v as f32 / 32768.0).abs()));
     assert!(pk > 0.08 && pk < 1.01, "{name}: peak {pk}");
 }
 #[test]

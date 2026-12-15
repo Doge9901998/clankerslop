@@ -10,7 +10,7 @@ fn sine(freq: f64, secs: f64) -> Arc<Audio> {
         d.push(v);
         d.push(v);
     }
-    Arc::new(Audio { channels: 2, rate: SR, data: d })
+    Arc::new(Audio::from_f32(2, SR, &d))
 }
 fn render(e: &mut Engine, secs: f64) -> Vec<f32> {
     let mut all = vec![];
@@ -144,7 +144,7 @@ fn volume_scales() {
 fn different_source_rate_is_resampled() {
     let n = 44100 * 4;
     let d: Vec<f32> = (0..n).map(|i| (std::f64::consts::TAU * 440.0 * i as f64 / 44100.0).sin() as f32 * 0.5).collect();
-    let a = Arc::new(Audio { channels: 1, rate: 44100, data: d });
+    let a = Arc::new(Audio::from_f32(1, 44100, &d));
     let mut e = eng(a);
     let x = render(&mut e, 1.0);
     assert!((freq(&x) - 440.0).abs() < 3.0, "{}", freq(&x));

@@ -1,0 +1,78 @@
+name: Rust build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['rust/**', '.github/workflows/rust.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg cmake
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - name: Engine, player and decoder tests
+        working-directory: rust
+        run: cargo test -p tp7-core -p tp7-decode --release
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - name: Build
+        working-directory: rust
+        shell: bash
+        env:
+          TP7_TAG: rs-${{ github.run_number }}
+        run: |
+          export TP7_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          cargo build --release -p tp7
+          cp target/release/tp7.exe ../tp7-rs-windows.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: tp7-rs-windows, path: tp7-rs-windows.exe }
+
+  linux:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev cmake
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - name: Build
+        working-directory: rust
+        env:
+          TP7_TAG: rs-${{ github.run_number }}
+        run: |
+          export TP7_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          cargo build --release -p tp7
+          cp target/release/tp7 ../tp7-rs-linux
+      - uses: actions/upload-artifact@v4
+        with: { name: tp7-rs-linux, path: tp7-rs-linux }
+
+  release:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "rs-${{ github.run_number }}" out/* --repo "${{ github.repository }}" --prerelease \
+            --title "TP-7 (Rust) rs-${{ github.run_number }}" --notes "Rust rewrite, early build: desktop only (Windows, Linux)."

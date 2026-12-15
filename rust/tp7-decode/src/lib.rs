@@ -41,7 +41,7 @@ pub fn decode_bytes(bytes: Vec<u8>, ext: Option<&str>) -> Result<Audio, String> 
         return decode_opus(&mut *fmt, id, cp.channels.map(|c| c.count()).unwrap_or(2), cp.delay.unwrap_or(0) as usize);
     }
     let mut dec = symphonia::default::get_codecs().make(&cp, &DecoderOptions::default()).map_err(|_| "unsupported audio codec".to_string())?;
-    let mut data: Vec<f32> = Vec::new();
+    let mut data: Vec<i16> = Vec::new();
     let (mut rate, mut chans) = (cp.sample_rate.unwrap_or(0), cp.channels.map(|c| c.count()).unwrap_or(0));
     let mut sb: Option<SampleBuffer<f32>> = None;
     loop {
@@ -78,17 +78,20 @@ pub fn decode_bytes(bytes: Vec<u8>, ext: Option<&str>) -> Result<Audio, String> 
 }
 
 /// keep mono or stereo; more channels: front left / right
-fn push_frames(out: &mut Vec<f32>, s: &[f32], ch: usize) {
+fn q(v: f32) -> i16 {
+    (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+fn push_frames(out: &mut Vec<i16>, s: &[f32], ch: usize) {
     if ch <= 2 {
-        out.extend_from_slice(s);
+        out.extend(s.iter().map(|v| q(*v)));
     } else {
         for f in s.chunks(ch) {
-            out.push(f[0]);
-            out.push(f[1]);
+            out.push(q(f[0]));
+            out.push(q(f[1]));
         }
     }
 }
-fn finish(data: Vec<f32>, rate: u32, chans: usize) -> Result<Audio, String> {
+fn finish(data: Vec<i16>, rate: u32, chans: usize) -> Result<Audio, String> {
     let channels = chans.clamp(1, 2);
     if data.is_empty() || rate == 0 {
         return Err("no audio could be decoded".into());
@@ -112,7 +115,7 @@ fn decode_opus(fmt: &mut dyn symphonia::core::formats::FormatReader, id: u32, ch
         }
     }
     let _g = G(dec);
-    let mut data: Vec<f32> = Vec::new();
+    let mut data: Vec<i16> = Vec::new();
     let mut frame = vec![0f32; 5760 * chans];
     loop {
         let pkt = match fmt.next_packet() {
@@ -124,7 +127,7 @@ fn decode_opus(fmt: &mut dyn symphonia::core::formats::FormatReader, id: u32, ch
         }
         let n = unsafe { o::opus_decode_float(dec, pkt.data.as_ptr(), pkt.data.len() as i32, frame.as_mut_ptr(), 5760, 0) };
         if n > 0 {
-            data.extend_from_slice(&frame[..n as usize * chans]);
+            data.extend(frame[..n as usize * chans].iter().map(|v| q(*v)));
         }
     }
     let skip = (pre_skip * chans).min(data.len());

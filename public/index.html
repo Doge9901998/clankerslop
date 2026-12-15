@@ -607,7 +607,7 @@ async function uCheck(manual){
   const r=await fetch('https://api.github.com/repos/'+UREPO+'/releases?per_page=10',{headers:{Accept:'application/vnd.github+json'},cache:'no-store'});
   if(!r.ok)throw new Error('HTTP '+r.status);
   const list=await r.json();
-  const rel=(Array.isArray(list)?list:[]).filter(x=>x&&!x.draft&&x.published_at).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at))[0];
+  const rel=(Array.isArray(list)?list:[]).filter(x=>x&&!x.draft&&x.published_at&&!/^rs-/.test(x.tag_name)).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at))[0];
   try{localStorage.setItem(UCHK,String(Date.now()))}catch(e){}
   // /releases/latest would skip the "build-N" pre-releases the manual workflow makes, so the list is used. Only offer a different release that is also newer than this build.
   if(rel&&rel.tag_name!==uBuild.tag&&Date.parse(rel.published_at)>Date.parse(uBuild.built)){
