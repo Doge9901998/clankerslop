@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["tp7-core", "tp7-decode", "tp7-app", "tp7-mobile"]
+members = ["tp7-core", "tp7-decode", "tp7-app", "tp7-mobile", "tp7-mobile-app"]
 
 [profile.release]
 opt-level = 3
