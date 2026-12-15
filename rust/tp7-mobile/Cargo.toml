@@ -4,7 +4,21 @@ version = "0.1.0"
 edition = "2021"
 description = "Memory-safe streaming TP-7 engine for Android / iOS"
 
+[lib]
+name = "tp7_mobile"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
 [dependencies]
 parking_lot = "0.12"
 thiserror = "1"
 log = "0.4"
+tp7-core = { path = "../tp7-core" }
+
+[features]
+default = []
+# Optional: decode whole files into the sliding window (still capped).
+decode = ["dep:tp7-decode"]
+
+[dependencies.tp7-decode]
+path = "../tp7-decode"
+optional = true
