@@ -19,17 +19,14 @@ pub fn run_desktop() -> eframe::Result {
     )
 }
 
-/// Android NativeActivity entry.
+/// cargo-apk / NativeActivity entry.
 ///
-/// System NativeActivity dlopens this .so and resolves `ANativeActivity_onCreate`
-/// (provided by the `android-activity` crate with the `native-activity` feature).
-/// That glue then calls this `android_main`.
+/// Android loads this .so and looks for `ANativeActivity_onCreate` (provided by
+/// the `android-activity` crate with the `native-activity` feature). That glue
+/// then calls our `android_main`.
 #[cfg(target_os = "android")]
 #[no_mangle]
-fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    // Force the android-activity native-activity glue into the final .so so
-    // ANativeActivity_onCreate is an exported symbol (fixes UnsatisfiedLinkError).
-    use android_activity as _;
+fn android_main(app: android_activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
     android_logger::init_once(
@@ -38,6 +35,10 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
             .with_tag("tp7"),
     );
     log::info!("tp7 android_main");
+
+    // Force the android-activity crate into the link so ANativeActivity_onCreate
+    // is not dropped as unused from the cdylib.
+    let _keep: android_activity::AndroidApp = app.clone();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("TP-7"),
@@ -61,4 +62,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         Ok(()) => log::info!("tp7 exit ok"),
         Err(e) => log::error!("tp7 eframe error: {e}"),
     }
+
+    // Silence unused warning if clone path changes
+    let _ = _keep;
 }

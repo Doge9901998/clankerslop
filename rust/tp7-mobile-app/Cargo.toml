@@ -1,11 +1,10 @@
 [package]
 name = "tp7-mobile-app"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.81"
 description = "TP-7 phone UI + streaming engine (low RAM)"
 
-# cargo-apk requires a pure cdylib.
 [lib]
 name = "tp7_mobile_app"
 crate-type = ["cdylib"]
@@ -24,9 +23,8 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 cpal = "0.15"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
-# NativeActivity looks up ANativeActivity_onCreate in the loaded .so.
-# That symbol comes from android-activity (native-activity feature) and MUST be
-# a direct dependency of the cdylib or the linker can drop it.
+# Explicit android-activity so ANativeActivity_onCreate is linked into the cdylib.
+# Without a direct dep, the linker can drop that symbol and NativeActivity crashes on open.
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.31", features = ["default", "android-native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
@@ -34,14 +32,14 @@ android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.14"
 
 [package.metadata.android]
-package = "dev.tp7.player"
-apk_name = "tp7"
+package = "dev.tp7.player.native"
+apk_name = "tp7-native"
 build_targets = ["aarch64-linux-android"]
 min_sdk_version = 24
 target_sdk_version = 34
 
 [package.metadata.android.application]
-label = "TP-7"
+label = "TP-7 Native"
 theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
 
 [package.metadata.android.signing.release]
