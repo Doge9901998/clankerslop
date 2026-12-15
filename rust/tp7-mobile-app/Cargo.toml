@@ -1,0 +1,19 @@
+[package]
+name = "tp7-mobile-app"
+version = "0.1.0"
+edition = "2021"
+description = "TP-7 phone UI + streaming engine (low RAM)"
+
+[[bin]]
+name = "tp7-mobile"
+path = "src/main.rs"
+
+[dependencies]
+tp7-mobile = { path = "../tp7-mobile" }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "android-game-activity"] }
+cpal = "0.15"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
