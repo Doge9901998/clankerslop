@@ -3,7 +3,7 @@ name: Rust build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, rust-native-port]
     paths: ['rust/**', '.github/workflows/rust.yml']
 
 permissions:
@@ -30,7 +30,6 @@ jobs:
           set +e
           cargo test -p tp7-core -p tp7-decode --release 2>&1 | tee test.log
           code=${PIPESTATUS[0]}
-          # surface failures as annotations so they can be read without opening the log
           grep -E "panicked|FAILED|^error|failed" -A3 test.log | head -30 | while IFS= read -r l; do echo "::error::$l"; done
           exit $code
 
@@ -49,8 +48,13 @@ jobs:
           TP7_TAG: rs-${{ github.run_number }}
         run: |
           export TP7_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          cargo build --release -p tp7
-          cp target/release/tp7.exe ../tp7-rs-windows.exe
+          # package may be tp7 or tp7-app depending on branch
+          if cargo metadata --no-deps --format-version 1 | grep -q '"name":"tp7-app"'; then
+            cargo build --release -p tp7-app
+          else
+            cargo build --release -p tp7
+          fi
+          cp target/release/tp7.exe ../tp7-rs-windows.exe 2>/dev/null || cp target/release/tp7-app.exe ../tp7-rs-windows.exe
       - uses: actions/upload-artifact@v4
         with: { name: tp7-rs-windows, path: tp7-rs-windows.exe }
 
@@ -70,13 +74,18 @@ jobs:
           TP7_TAG: rs-${{ github.run_number }}
         run: |
           export TP7_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          cargo build --release -p tp7
-          cp target/release/tp7 ../tp7-rs-linux
+          if cargo metadata --no-deps --format-version 1 | grep -q '"name":"tp7-app"'; then
+            cargo build --release -p tp7-app
+          else
+            cargo build --release -p tp7
+          fi
+          cp target/release/tp7 ../tp7-rs-linux 2>/dev/null || cp target/release/tp7-app ../tp7-rs-linux
       - uses: actions/upload-artifact@v4
         with: { name: tp7-rs-linux, path: tp7-rs-linux }
 
   release:
     needs: [windows, linux]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
