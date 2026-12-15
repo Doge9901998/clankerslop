@@ -1,8 +1,7 @@
 name: Android APK (Rust native)
 
-# Builds a real APK for tp7-mobile-app, package dev.tp7.player,
-# signed with the SAME fixed debug.keystore as the Capacitor tp7.apk
-# (android-overrides/debug.keystore) so updates install over the old app.
+# Real APK for tp7-mobile-app, package dev.tp7.player,
+# signed with the SAME fixed debug.keystore as Capacitor tp7.apk.
 
 on:
   workflow_dispatch:
@@ -39,52 +38,44 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Install cargo-apk + cargo-ndk helpers
-        run: |
-          cargo install cargo-apk --locked || cargo install cargo-apk
-          # linker from NDK
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+      - name: Install cargo-apk
+        run: cargo install cargo-apk --locked || cargo install cargo-apk
 
       - name: Fixed signing key (same as Capacitor builds)
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
           set -e
-          mkdir -p ~/.android
+          mkdir -p ~/.android rust/android-overrides
           if [ -n "$KS_B64" ]; then
             echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
           else
             cp android-overrides/debug.keystore ~/.android/debug.keystore
           fi
-          # also at the path cargo-apk metadata expects
-          mkdir -p rust/android-overrides
           cp ~/.android/debug.keystore rust/android-overrides/debug.keystore
           cp ~/.android/debug.keystore android-overrides/debug.keystore
           keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
 
-      - name: Bump versionCode from run number
+      - name: Bump crate version for versionCode (run number)
         working-directory: rust/tp7-mobile-app
         run: |
-          # cargo-apk reads version_code from Cargo.toml metadata
-          sed -i -E "s/version_code = [0-9]+/version_code = ${{ github.run_number }}/" Cargo.toml
-          grep version_code Cargo.toml
+          # cargo-apk maps package.version -> versionName and derives versionCode
+          # Use 0.run_number.0 so each CI build is a higher code than the last.
+          sed -i -E "s/^version = \".*\"/version = \"0.${{ github.run_number }}.0\"/" Cargo.toml
+          grep '^version' Cargo.toml
 
       - name: Build APK (aarch64)
         working-directory: rust
         run: |
           set -e
-          # Use NDK clang as linker
           export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          # cargo-apk build for the mobile binary
           cargo apk build -p tp7-mobile-app --release --no-default-features --features android 2>&1 | tee /tmp/apk-build.log
-          find target -name '*.apk' -type f 2>/dev/null | tee /tmp/apk-list.txt
-          APK=$(find target -path '*release*.apk' -type f | head -1)
-          if [ -z "$APK" ]; then
-            APK=$(find target -name '*.apk' -type f | head -1)
-          fi
-          test -n "$APK" || { echo "::error::no APK produced"; tail -100 /tmp/apk-build.log; exit 1; }
+          find . -name '*.apk' -type f 2>/dev/null | tee /tmp/apk-list.txt
+          APK=$(find . -name '*.apk' -type f | head -1)
+          test -n "$APK" || { echo "::error::no APK produced"; tail -150 /tmp/apk-build.log; exit 1; }
           cp "$APK" "$GITHUB_WORKSPACE/tp7-unsigned.apk"
           ls -la "$GITHUB_WORKSPACE/tp7-unsigned.apk"
 
@@ -102,7 +93,6 @@ jobs:
             --out tp7.apk \
             tp7-aligned.apk
           "$AS" verify --print-certs tp7.apk | tee /tmp/cert.txt
-          # Must match the fixed key (same fingerprint the Capacitor workflow checks)
           WANT=$(keytool -list -keystore android-overrides/debug.keystore -storepass android -alias androiddebugkey \
             | grep -o 'SHA-256): .*' | sed 's/SHA-256): //' | tr -d ':' | tr 'A-F' 'a-f')
           echo "want fingerprint: $WANT"

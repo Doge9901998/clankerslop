@@ -24,9 +24,7 @@ android = ["eframe/android-game-activity"]
 [package.metadata.android]
 package = "dev.tp7.player"
 apk_name = "tp7"
-# Must match Capacitor app id so updates install over the old APK.
 app_name = "TP-7"
-version_code = 1
 build_targets = ["aarch64-linux-android"]
 
 [package.metadata.android.application]
