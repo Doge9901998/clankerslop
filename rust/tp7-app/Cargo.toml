@@ -3,6 +3,7 @@ name = "tp7"
 version = "0.1.0"
 edition = "2021"
 description = "TP-7 audio player (Rust)"
+build = "build.rs"
 
 [[bin]]
 name = "tp7"
