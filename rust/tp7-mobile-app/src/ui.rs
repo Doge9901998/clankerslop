@@ -78,7 +78,7 @@ impl MobileApp {
     }
 
     fn open_picker(&mut self) {
-        #[cfg(feature = "desktop")]
+        #[cfg(not(target_os = "android"))]
         {
             if let Some(files) = rfd::FileDialog::new()
                 .add_filter("Audio", &["mp3", "wav", "flac", "ogg", "m4a", "aac"])
@@ -88,11 +88,10 @@ impl MobileApp {
                     self.load(f);
                 }
             }
-            return;
         }
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(target_os = "android")]
         {
-            self.msg = "File open: use desktop build or SAF (soon)".into();
+            self.msg = "Put audio under /sdcard/Music and reopen (SAF soon)".into();
         }
     }
 
@@ -203,11 +202,7 @@ impl eframe::App for MobileApp {
                     "{:02}:{:02}  {}",
                     (t / 60.0) as u32,
                     (t % 60.0) as u32,
-                    if self.eng.is_playing() {
-                        "PLAY"
-                    } else {
-                        "STOP"
-                    }
+                    if self.eng.is_playing() { "PLAY" } else { "STOP" }
                 );
                 painter.text(
                     oled.left_top() + vec2(6.0, 4.0),
@@ -325,11 +320,7 @@ impl eframe::App for MobileApp {
                 let keys = [
                     ("OPEN", Color32::from_rgb(200, 200, 200)),
                     (
-                        if self.eng.is_playing() {
-                            "PAUSE"
-                        } else {
-                            "PLAY"
-                        },
+                        if self.eng.is_playing() { "PAUSE" } else { "PLAY" },
                         ORANGE,
                     ),
                     ("STOP", Color32::from_rgb(200, 200, 200)),

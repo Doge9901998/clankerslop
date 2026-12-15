@@ -10,26 +10,21 @@ path = "src/main.rs"
 
 [dependencies]
 tp7-mobile = { path = "../tp7-mobile" }
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 log = "0.4"
 
-# Desktop only
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 cpal = "0.15"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
-# Android
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "android-game-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-game-activity"] }
 android_logger = "0.14"
-ndk-glue = "0.7"
 
 [package.metadata.android]
 package = "dev.tp7.player"
 apk_name = "tp7"
-# Match Capacitor app so updates can install over the old APK when signed the same way.
 build_targets = ["aarch64-linux-android"]
 
 [package.metadata.android.application]
