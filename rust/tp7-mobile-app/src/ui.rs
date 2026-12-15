@@ -15,7 +15,7 @@ const KEY: Color32 = Color32::from_rgb(36, 36, 36);
 
 pub struct MobileApp {
     eng: Arc<MobileEngine>,
-    _out: audio::Out,
+    out: audio::Out,
     stream: Option<StreamHandle>,
     tracks: Vec<PathBuf>,
     cur: Option<usize>,
@@ -27,23 +27,22 @@ pub struct MobileApp {
     wheel_angle: f64,
     last_pause: Option<Instant>,
     released: bool,
+    audio_started: bool,
 }
 
 impl MobileApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // Keep boot minimal: no threads until first frame after GL is up.
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        let mut out = audio::open();
+        let out = audio::open();
         let eng = Arc::new(MobileEngine::new(out.rate));
-        if let Err(e) = out.start(eng.clone()) {
-            log::warn!("audio start: {e}");
-        }
         Self {
             eng,
-            _out: out,
+            out,
             stream: None,
             tracks: vec![],
             cur: None,
-            msg: "OPEN a track".into(),
+            msg: "TP-7 Native".into(),
             motor_on: false,
             motor_anim: 1.0,
             motor_target: 1.0,
@@ -51,10 +50,23 @@ impl MobileApp {
             wheel_angle: 0.0,
             last_pause: None,
             released: false,
+            audio_started: false,
+        }
+    }
+
+    fn ensure_audio(&mut self) {
+        if self.audio_started {
+            return;
+        }
+        self.audio_started = true;
+        if let Err(e) = self.out.start(self.eng.clone()) {
+            log::warn!("audio start: {e}");
+            self.msg = format!("audio: {e}");
         }
     }
 
     fn load(&mut self, path: PathBuf) {
+        self.ensure_audio();
         self.stream = None;
         self.eng.release_window();
         self.eng.stop();
@@ -91,11 +103,12 @@ impl MobileApp {
         }
         #[cfg(target_os = "android")]
         {
-            self.msg = "File open: SAF picker coming next".into();
+            self.msg = "Put files in Music/; SAF picker next".into();
         }
     }
 
     fn toggle_play(&mut self) {
+        self.ensure_audio();
         if self.cur.is_none() {
             self.open_picker();
             return;
@@ -142,6 +155,9 @@ impl MobileApp {
 
 impl eframe::App for MobileApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Start silent audio clock once the first frame renders (GL is live).
+        self.ensure_audio();
+
         let dt = ctx.input(|i| i.unstable_dt) as f64;
         self.tick_motor(dt);
 
@@ -177,7 +193,7 @@ impl eframe::App for MobileApp {
                 let (dev_resp, painter) =
                     ui.allocate_painter(vec2(w, device_h), Sense::click_and_drag());
                 let rect = dev_resp.rect.shrink(8.0);
-                let cq = rect.width() / 100.0;
+                let cq = (rect.width() / 100.0).max(0.5);
 
                 painter.rect_filled(rect, 18.0, BODY);
                 painter.rect_stroke(
@@ -208,16 +224,17 @@ impl eframe::App for MobileApp {
                     oled.left_top() + vec2(6.0, 4.0),
                     Align2::LEFT_TOP,
                     truncate(&title, 22),
-                    FontId::proportional(11.0 * cq * 0.35),
+                    FontId::proportional((11.0 * cq * 0.35).max(10.0)),
                     OLED_FG,
                 );
                 painter.text(
                     oled.left_bottom() + vec2(6.0, -4.0),
                     Align2::LEFT_BOTTOM,
                     time,
-                    FontId::monospace(10.0 * cq * 0.32),
+                    FontId::monospace((10.0 * cq * 0.32).max(9.0)),
                     Color32::from_rgb(180, 180, 180),
                 );
+
                 let lvl = self.eng.level();
                 let mx = oled.right() - 6.0;
                 for (i, &lv) in lvl.iter().enumerate() {
@@ -310,7 +327,7 @@ impl eframe::App for MobileApp {
                     pos2(rect.center().x, wc.y + wr + 6.0 * cq),
                     Align2::CENTER_TOP,
                     format!("{:.2}×", self.eng.speed()),
-                    FontId::proportional(9.0 * cq * 0.3),
+                    FontId::proportional((9.0 * cq * 0.3).max(9.0)),
                     Color32::from_rgb(160, 160, 160),
                 );
 
@@ -341,7 +358,7 @@ impl eframe::App for MobileApp {
                         kr.center(),
                         Align2::CENTER_CENTER,
                         *label,
-                        FontId::proportional(10.0 * cq * 0.32),
+                        FontId::proportional((10.0 * cq * 0.32).max(10.0)),
                         *col,
                     );
                     if r.clicked() {

@@ -2,17 +2,19 @@
 name = "tp7-mobile-app"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.81"
 description = "TP-7 phone UI + streaming engine (low RAM)"
 
-# cargo-apk requires a cdylib only (no [[bin]]).
+# cargo-apk + android-activity: cdylib only (no rlib, no bin).
 [lib]
 name = "tp7_mobile_app"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [[example]]
 name = "tp7-mobile"
 path = "src/main.rs"
+crate-type = ["bin"]
 
 [dependencies]
 tp7-mobile = { path = "../tp7-mobile" }
@@ -23,21 +25,23 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 cpal = "0.15"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
-# Match egui hello_android: native-activity is what cargo-apk wires by default.
+# Match emilk/egui examples/hello_android exactly.
 [target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+eframe = { version = "0.31", features = ["default", "android-native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 android_logger = "0.14"
 
 [package.metadata.android]
-package = "dev.tp7.player"
-apk_name = "tp7"
+# Separate id so we do not fight an installed Capacitor TP-7 of the same package.
+# Signed with the same debug.keystore so installs still work the same way.
+package = "dev.tp7.player.native"
+apk_name = "tp7-native"
 build_targets = ["aarch64-linux-android"]
 min_sdk_version = 24
 target_sdk_version = 34
 
 [package.metadata.android.application]
-label = "TP-7"
+label = "TP-7 Native"
 theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
 
 [package.metadata.android.signing.release]

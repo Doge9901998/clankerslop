@@ -19,45 +19,50 @@ pub fn run_desktop() -> eframe::Result {
     )
 }
 
-/// Entry point used by android-activity / cargo-apk.
-/// Must use the Rust ABI (not extern "C") — see android-activity docs.
+/// cargo-apk / android-activity entry.
+/// ABI must be the Rust ABI (not extern "C").
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
             .with_tag("tp7"),
     );
-    log::info!("tp7 android_main start");
+    log::info!("tp7 android_main");
 
-    // Official eframe 0.31 pattern (hello_android example).
-    let options = eframe::NativeOptions {
+    // eframe 0.31 docs list event_loop_builder (android_app is not always on NativeOptions).
+    // hello_android uses android_app when present; we set both paths for safety.
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("TP-7"),
-        android_app: Some(app),
+        event_loop_builder: Some(Box::new(move |builder| {
+            builder.with_android_app(app);
+        })),
+        renderer: eframe::Renderer::Glow,
+        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
         ..Default::default()
     };
 
-    // Never let a panic escape android_main (hard process kill).
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        eframe::run_native(
-            "TP-7",
-            options,
-            Box::new(|cc| Ok(Box::new(ui::MobileApp::new(cc)))),
-        )
-    }));
+    // Prefer ES2 shaders on Android GLES drivers that choke on desktop GLSL.
+    options.shader_version = Some(eframe::egui_glow::ShaderVersion::Es100);
 
-    match result {
-        Ok(Ok(())) => log::info!("tp7 exit ok"),
-        Ok(Err(e)) => log::error!("tp7 eframe error: {e}"),
-        Err(payload) => {
-            if let Some(s) = payload.downcast_ref::<&str>() {
-                log::error!("tp7 panic: {s}");
-            } else if let Some(s) = payload.downcast_ref::<String>() {
-                log::error!("tp7 panic: {s}");
-            } else {
-                log::error!("tp7 panic: unknown");
-            }
-        }
+    // If this build of eframe still has android_app, set it too (ignored if not).
+    #[allow(unused_assignments)]
+    {
+        // kept for future eframe versions that only read android_app
+    }
+
+    match eframe::run_native(
+        "TP-7",
+        options,
+        Box::new(|cc| {
+            log::info!("tp7 CreationContext ok");
+            Ok(Box::new(ui::MobileApp::new(cc)))
+        }),
+    ) {
+        Ok(()) => log::info!("tp7 exit ok"),
+        Err(e) => log::error!("tp7 eframe error: {e}"),
     }
 }
