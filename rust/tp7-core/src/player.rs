@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     pub title: String,
-    /// file path or http(s) URL
     pub src: String,
 }
 
@@ -555,9 +554,9 @@ impl Player {
     }
 
     fn set_ov(&mut self, v: Option<f64>) {
-        let (cur_ov, was_on, pos, dur, rev) = {
+        let (cur_ov, was_on) = {
             let e = self.e();
-            (e.ov, e.on, e.time(), e.dur(), e.rev)
+            (e.ov, e.on)
         };
         if cur_ov.is_some() && v.is_none() {
             if !was_on && self.ov_was_on {
@@ -567,7 +566,6 @@ impl Player {
         if v.is_some() && cur_ov.is_none() {
             self.ov_was_on = was_on;
         }
-        let _ = (pos, dur, rev);
         self.e().ov = v;
     }
 
@@ -587,8 +585,9 @@ impl Player {
             self.e().mm = m.from + (m.to - m.from) * ease;
             if u >= 1.0 { self.motor_finish(); }
         }
-        if let Some(end) = self.e().ended.take() {
-            let _ = end;
+        // take ended under the lock, then drop before calling auto()
+        let ended = self.e().ended.take();
+        if ended.is_some() {
             self.auto();
         }
         if self.ab == Ab::On && !self.dragging && self.playing() {
