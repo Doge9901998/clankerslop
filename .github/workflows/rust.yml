@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # libopus' old CMakeLists is rejected by CMake 4 without this
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
 jobs:
   test:
     runs-on: ubuntu-latest
