@@ -21,7 +21,14 @@ jobs:
         with: { workspaces: rust }
       - name: Engine, player and decoder tests
         working-directory: rust
-        run: cargo test -p tp7-core -p tp7-decode --release
+        shell: bash
+        run: |
+          set +e
+          cargo test -p tp7-core -p tp7-decode --release 2>&1 | tee test.log
+          code=${PIPESTATUS[0]}
+          # surface failures as annotations so they can be read without opening the log
+          grep -E "panicked|FAILED|^error|failed" -A3 test.log | head -30 | while IFS= read -r l; do echo "::error::$l"; done
+          exit $code
 
   windows:
     needs: test
