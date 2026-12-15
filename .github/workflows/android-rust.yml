@@ -21,7 +21,7 @@ env:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -32,12 +32,11 @@ jobs:
 
       - uses: android-actions/setup-android@v3
         with:
-          # cargo-apk 0.10 defaults to platform 30
           packages: 'platform-tools platforms;android-30 platforms;android-34 build-tools;34.0.0 build-tools;30.0.3 ndk;26.3.11579264'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked || cargo install cargo-apk
@@ -69,12 +68,27 @@ jobs:
       - name: Build APK (aarch64)
         working-directory: rust
         run: |
-          set -e
+          set -euo pipefail
           export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          cargo apk build -p tp7-mobile-app --release --no-default-features --features android 2>&1 | tee /tmp/apk-build.log
-          find . -name '*.apk' -type f 2>/dev/null | tee /tmp/apk-list.txt
-          APK=$(find . -name '*.apk' -type f | head -1)
+          # cargo-apk reads [package.metadata.android] from the package
+          cargo apk build \
+            --manifest-path tp7-mobile-app/Cargo.toml \
+            --release \
+            --no-default-features \
+            --features android \
+            2>&1 | tee /tmp/apk-build.log
+          echo "--- apk search ---"
+          find . -name '*.apk' -type f -printf '%s %p\n' 2>/dev/null | tee /tmp/apk-list.txt
+          APK=$(find . -name '*.apk' -type f -printf '%s\t%p\n' | sort -nr | head -1 | cut -f2)
           test -n "$APK" || { echo "::error::no APK produced"; tail -200 /tmp/apk-build.log; exit 1; }
+          SIZE=$(stat -c%s "$APK")
+          echo "picked $APK ($SIZE bytes)"
+          # A real arm64 egui binary APK is many MB; reject stubs
+          if [ "$SIZE" -lt 500000 ]; then
+            echo "::error::APK is only $SIZE bytes — native build did not embed the binary"
+            tail -200 /tmp/apk-build.log
+            exit 1
+          fi
           cp "$APK" "$GITHUB_WORKSPACE/tp7-unsigned.apk"
           ls -la "$GITHUB_WORKSPACE/tp7-unsigned.apk"
 
@@ -97,6 +111,7 @@ jobs:
           echo "want fingerprint: $WANT"
           grep -qi "$WANT" /tmp/cert.txt || { echo "::error::tp7.apk is not signed with the fixed key"; cat /tmp/cert.txt; exit 1; }
           echo "OK: signed with fixed androiddebugkey"
+          ls -la tp7.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -108,4 +123,6 @@ jobs:
         if: failure()
         with:
           name: android-rust-build-log
-          path: /tmp/apk-build.log
+          path: |
+            /tmp/apk-build.log
+            /tmp/apk-list.txt
