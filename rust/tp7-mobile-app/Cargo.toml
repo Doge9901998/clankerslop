@@ -4,9 +4,15 @@ version = "0.1.0"
 edition = "2021"
 description = "TP-7 phone UI + streaming engine (low RAM)"
 
+[lib]
+name = "tp7_mobile_app"
+crate-type = ["rlib", "cdylib"]
+path = "src/lib.rs"
+
 [[bin]]
 name = "tp7-mobile"
 path = "src/main.rs"
+required-features = ["desktop"]
 
 [dependencies]
 tp7-mobile = { path = "../tp7-mobile" }
@@ -15,11 +21,12 @@ log = "0.4"
 
 cpal = { version = "0.15", optional = true }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"], optional = true }
+android_logger = { version = "0.14", optional = true }
 
 [features]
 default = ["desktop"]
 desktop = ["eframe/x11", "eframe/wayland", "dep:cpal", "dep:rfd"]
-android = ["eframe/android-game-activity"]
+android = ["eframe/android-game-activity", "dep:android_logger"]
 
 [package.metadata.android]
 package = "dev.tp7.player"
