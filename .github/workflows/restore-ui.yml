@@ -1,7 +1,15 @@
 name: Restore ui.rs
-on: workflow_dispatch
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-native-port]
+    paths:
+      - '.github/workflows/restore-ui.yml'
+
 permissions:
   contents: write
+
 jobs:
   restore:
     runs-on: ubuntu-latest
@@ -10,8 +18,10 @@ jobs:
         with:
           ref: rust-native-port
           fetch-depth: 0
+
       - name: Restore ui.rs from good commit and patch AUTO-UPDATE
         run: |
+          set -euo pipefail
           git checkout d9dcdfd6492c258dedfc1238947bb0aba9061b9d -- rust/tp7-app/src/ui.rs
           python3 <<'PY'
           from pathlib import Path
@@ -108,10 +118,15 @@ jobs:
           Path('rust/tp7-app/src/ui.rs').write_text(ui)
           print('patched ok', len(ui))
           PY
+
       - name: Commit and push
         run: |
-          git config user.email "doge9901998@dogetuff.dev"
-          git config user.name "Doge9901998"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
           git add rust/tp7-app/src/ui.rs
-          git commit -m "restore ui.rs + AUTO-UPDATE download once / UPDATE button" || echo "no change"
-          git push origin rust-native-port
+          if git diff --staged --quiet; then
+            echo "No changes"
+          else
+            git commit -m "restore ui.rs + AUTO-UPDATE download once / UPDATE button"
+            git push origin rust-native-port
+          fi
