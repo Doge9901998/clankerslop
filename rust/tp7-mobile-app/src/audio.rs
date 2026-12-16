@@ -8,8 +8,10 @@ use tp7_mobile::MobileEngine;
 pub struct Out {
     pub rate: u32,
     pub channels: usize,
+    /// Holds the live stream / clock thread. cpal::Stream is !Send on some hosts
+    /// (ALSA), so we cannot require Send here.
     #[allow(dead_code)]
-    keep: Option<Box<dyn std::any::Any + Send>>,
+    keep: Option<Box<dyn std::any::Any>>,
 }
 
 pub fn open() -> Out {
@@ -21,7 +23,8 @@ pub fn open() -> Out {
             if let Ok(cfg) = dev.default_output_config() {
                 return Out {
                     rate: cfg.sample_rate().0,
-                    channels: cfg.channels() as usize,
+                    // Prefer stereo even if the default config is mono.
+                    channels: cfg.channels().max(2) as usize,
                     keep: None,
                 };
             }
@@ -64,9 +67,13 @@ fn start_cpal(out: &mut Out, eng: Arc<MobileEngine>) -> Result<(), String> {
         .ok_or_else(|| "no output device".to_string())?;
     let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
     out.rate = cfg.sample_rate().0;
-    out.channels = cfg.channels() as usize;
+
+    // Force stereo when the device supports it (or at least report 2).
+    let mut conf: cpal::StreamConfig = cfg.config();
+    conf.channels = conf.channels.max(2);
+    out.channels = conf.channels as usize;
     let ch = out.channels.max(1);
-    let conf: cpal::StreamConfig = cfg.config();
+
     let err_fn = |e| log::error!("tp7 audio stream error: {e}");
 
     macro_rules! build {
