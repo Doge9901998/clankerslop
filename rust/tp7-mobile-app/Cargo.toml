@@ -23,6 +23,7 @@ log = "0.4"
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 cpal = "0.15"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+dirs = "5"
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.31", features = ["default", "android-native-activity"] }
