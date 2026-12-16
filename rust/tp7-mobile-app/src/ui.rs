@@ -369,17 +369,17 @@ impl MobileApp {
     fn draw_device(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let avail = ui.available_width();
         let w = (avail - 84.0).clamp(260.0, 400.0);
-        let h = w * 783.0 / 542.0;
+        let bh = w * 783.0 / 542.0;
         let cq = w / 100.0;
-        let (resp, painter) = ui.allocate_painter(vec2(w + 24.0 * cq, h * 1.2 + 6.0 * cq), Sense::hover());
-        let o = pos2(resp.rect.center().x - w / 2.0, resp.rect.min.y + 0.075 * h);
+        let (resp, painter) = ui.allocate_painter(vec2(w + 24.0 * cq, bh * 1.2 + 6.0 * cq), Sense::hover());
+        let o = pos2(resp.rect.center().x - w / 2.0, resp.rect.min.y + 0.075 * bh);
         let th = Th::black();
         let fx = |p: f32| o.x + w * p / 100.0;
-        let fy = |p: f32| o.y + h * p / 100.0;
+        let fy = |p: f32| o.y + bh * p / 100.0;
         let R = |l: f32, t: f32, wp: f32, hp: f32| {
-            Rect::from_min_size(pos2(fx(l), fy(t)), vec2(w * wp / 100.0, h * hp / 100.0))
+            Rect::from_min_size(pos2(fx(l), fy(t)), vec2(w * wp / 100.0, bh * hp / 100.0))
         };
-        let body = Rect::from_min_size(o, vec2(w, h));
+        let body = Rect::from_min_size(o, vec2(w, bh));
         let blink = (ctx.input(|i| i.time) * 1.2).fract() < 0.5;
         let playing = self.eng.is_playing();
         let rec_on = false;
@@ -607,8 +607,8 @@ impl MobileApp {
             painter.rect_filled(R(x, 76.1, 1.3, 20.4), CornerRadius::same((1.0 * cq) as u8), th.sl);
         }
         let lvl = self.eng.level();
-        let n1 = ((lvl * 1.6 * 16.0).ceil() as i32).min(16);
-        let n2 = ((lvl * 0.93 * 1.6 * 16.0).ceil() as i32).min(16);
+        let n1 = ((lvl[0] * 1.6 * 16.0).ceil() as i32).min(16);
+        let n2 = ((lvl[1] * 1.6 * 16.0).ceil() as i32).min(16);
         let mr = R(79.0, 76.1, 18.0, 20.4);
         let (sx, sy) = (mr.width() / 98.0, mr.height() / 160.0);
         for (cx, n) in [(35.5f32, n1), (67.5, n2)] {
@@ -631,7 +631,7 @@ impl MobileApp {
         let kn = R(76.6, 100.0, 19.8, 13.9);
         let knresp = ui.interact(kn, ui.id().with("knob"), Sense::drag());
         if knresp.dragged() {
-            let v = (self.eng.volume() + knresp.drag_delta().x as f64 / 200.0).clamp(0.0, 1.5);
+            let v = (self.eng.volume() + knresp.drag_delta().x / 200.0).clamp(0.0, 1.5);
             self.eng.set_volume(v);
         }
         painter.rect_filled(kn.expand(0.3 * cq), CornerRadius { nw: 0, ne: 0, sw: cq as u8, se: cq as u8 }, th.knr);
