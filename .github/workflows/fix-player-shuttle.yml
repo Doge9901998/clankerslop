@@ -1,0 +1,130 @@
+name: Fix player shuttle
+on:
+  push:
+    branches: [rust-native-port]
+    paths: ['.github/workflows/fix-player-shuttle.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: rust-native-port
+          fetch-depth: 0
+      - name: Restore player.rs and apply shuttle fix
+        run: |
+          set -euo pipefail
+          # Parent of the broken PLACEHOLDER commit
+          git show 34634fb9b41f6f4aacf8a1bce7cc170bf4f72ce6:rust/tp7-core/src/player.rs > rust/tp7-core/src/player.rs
+          test "$(wc -c < rust/tp7-core/src/player.rs)" -gt 10000
+          python3 - <<'PY'
+          from pathlib import Path
+          t = Path('rust/tp7-core/src/player.rs').read_text()
+          if 'shuttle_from_pause' in t:
+              print('already has shuttle_from_pause')
+          else:
+              old = 'pub tape_stop: bool,\n    pub want_load: Option<usize>,'
+              new = 'pub tape_stop: bool,\n    /// Lever/scratch temporarily forced transport while paused.\n    shuttle_from_pause: bool,\n    pub want_load: Option<usize>,'
+              if old not in t:
+                  raise SystemExit('field insert missing')
+              t = t.replace(old, new, 1)
+              if 'tape_stop: false,' not in t:
+                  raise SystemExit('init missing')
+              t = t.replace('tape_stop: false,', 'tape_stop: false,\n            shuttle_from_pause: false,', 1)
+              old = '''        if self.has_audio {
+            if self.scr {
+                let mut e = self.e();
+                e.scratching = true;
+                e.ov = Some(self.wheel_v * 0.5);
+            }
+            if self.lever.abs() > 0.06 {
+                let lp = self.lever;
+                let r = if lp < 0.0 {
+                    self.speed() * 2f64.powf(-lp * 4.0)
+                } else {
+                    -2f64.powf(lp * 4.0)
+                };
+                self.e().ov = Some(r);
+            } else if !self.scr {
+                self.e().ov = None;
+                self.e().scratching = false;
+            }
+        }'''
+              new = '''        if self.has_audio {
+            let shuttle = self.scr || self.lever.abs() > 0.06;
+            if shuttle {
+                // Lever / scratch must drive the engine even while paused.
+                if !self.e().on {
+                    self.shuttle_from_pause = true;
+                }
+                self.e().on = true;
+            } else if self.shuttle_from_pause {
+                // Restore paused state when shuttle ends.
+                self.e().on = false;
+                self.shuttle_from_pause = false;
+            }
+            if self.scr {
+                let mut e = self.e();
+                e.scratching = true;
+                e.ov = Some(self.wheel_v * 0.5);
+            }
+            if self.lever.abs() > 0.06 {
+                let lp = self.lever;
+                let r = if lp < 0.0 {
+                    self.speed() * 2f64.powf(-lp * 4.0)
+                } else {
+                    -2f64.powf(lp * 4.0)
+                };
+                self.e().ov = Some(r);
+            } else if !self.scr {
+                self.e().ov = None;
+                self.e().scratching = false;
+            }
+        }'''
+              if old not in t:
+                  raise SystemExit('tick block missing')
+              t = t.replace(old, new, 1)
+              old_p = '''    pub fn pause(&mut self) {
+        self.motor = None;
+        let mut e = self.e();
+        e.on = false;
+        e.mm = 1.0;
+    }'''
+              new_p = '''    pub fn pause(&mut self) {
+        self.motor = None;
+        self.shuttle_from_pause = false;
+        let mut e = self.e();
+        e.on = false;
+        e.mm = 1.0;
+    }'''
+              if old_p not in t:
+                  raise SystemExit('pause missing')
+              t = t.replace(old_p, new_p, 1)
+              Path('rust/tp7-core/src/player.rs').write_text(t)
+              print('patched', len(t))
+          # Drop unused tp7-core dep warning noise from mobile
+          mt = Path('rust/tp7-mobile/Cargo.toml').read_text()
+          if 'tp7-core' in mt:
+              lines = [ln for ln in mt.splitlines() if 'tp7-core' not in ln]
+              Path('rust/tp7-mobile/Cargo.toml').write_text('\n'.join(lines) + '\n')
+              print('removed unused tp7-core dep from tp7-mobile')
+          PY
+          grep -q shuttle_from_pause rust/tp7-core/src/player.rs
+          cargo test -p tp7-core --test dsp --release
+        working-directory: .
+      - name: Run dsp tests from rust dir
+        working-directory: rust
+        run: |
+          cargo test -p tp7-core --test dsp --release
+      - name: Cleanup workflow
+        run: rm -f .github/workflows/fix-player-shuttle.yml
+      - name: Commit
+        run: |
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add -A
+          git commit -m "fix(core): lever/scratch while paused + restore player.rs"
+          git push origin HEAD:rust-native-port
