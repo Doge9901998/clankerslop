@@ -3,7 +3,6 @@ on:
   push:
     branches: [rust-native-port]
     paths:
-      - 'rust/tp7-app/src/ui.b64.*'
       - '.github/workflows/restore-ui-once.yml'
   workflow_dispatch:
 permissions:
@@ -13,28 +12,108 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with: { ref: rust-native-port }
-      - name: Assemble and decompress ui.rs
+        with:
+          ref: rust-native-port
+          fetch-depth: 0
+      - name: Restore ui.rs from last good commit + MOTOR patch
         run: |
-          set -e
+          set -euo pipefail
+          # Last known good full UI (before PLACEHOLDER accident)
+          git show be29563459dbdd49cfb703320eec308cbea9bffd:rust/tp7-app/src/ui.rs > rust/tp7-app/src/ui.rs
           python3 - <<'PY'
-          import base64, zlib
           from pathlib import Path
-          parts = [Path(f'rust/tp7-app/src/ui.b64.{i}').read_text().strip() for i in range(4)]
-          b = ''.join(parts)
-          data = zlib.decompress(base64.b64decode(b))
-          Path('rust/tp7-app/src/ui.rs').write_bytes(data)
-          print('restored', len(data), 'bytes')
-          assert b'motor_hit' in data, data[:200]
+          t = Path('rust/tp7-app/src/ui.rs').read_text()
+          old = '''// Generous hit target so 5-tap is easy on trackpads / touch.
+          let r = ui.interact(Rect::from_center_size(dot_c, vec2((dr * 8.0).max(36.0), (dr * 8.0).max(36.0))), ui.id().with("motor_dot"), Sense::click());
+          if r.clicked() {
+              let now = Instant::now();
+              self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
+              self.dot_taps.push(now);
+              let n = self.dot_taps.len();
+              if n >= 5 {
+                  self.dot_taps.clear();
+                  self.p.toggle_motor_feature();
+                  self.st.tape_stop = self.p.tape_stop;
+                  self.mark();
+                  self.msg = if self.p.tape_stop { "MOTOR ON (tape stop)".into() } else { "MOTOR OFF".into() };
+              } else {
+                  self.msg = format!("MOTOR? {n}/5");
+              }
+          } else if self.dot_taps.len() == 1 && self.dot_taps[0].elapsed().as_millis() > 450 {
+              // Idle single tap → cycle wheel mode (deferred so it does not break 5-tap).
+              self.dot_taps.clear();
+              self.p.cycle_wheel_mode();
+          } else if !self.dot_taps.is_empty() {
+              if self.dot_taps.last().map(|t| t.elapsed().as_millis() > 3000).unwrap_or(false) {
+                  self.dot_taps.clear();
+              }
+          }'''
+          # Normalize indentation in old block to match file (4 spaces base inside fn)
+          old = old.replace('\n          ', '\n        ')
+          new = '''// Hit target for the indicator light. Registered again AFTER the platter so
+          // the wheel's large interact does not steal the 5-tap MOTOR secret.
+          let motor_hit = Rect::from_center_size(dot_c, vec2((dr * 12.0).max(56.0), (dr * 12.0).max(56.0)));'''
+          new = new.replace('\n          ', '\n        ')
+          if old not in t:
+              # already patched?
+              if 'motor_hit' in t:
+                  print('already has motor_hit')
+              else:
+                  raise SystemExit('motor block not found for patch')
+          else:
+              t = t.replace(old, new, 1)
+              insert = '''
+          // ---- MOTOR secret: 5-tap the indicator light (after wheel so clicks are not stolen) ----
+          {
+              let r = ui.interact(motor_hit, ui.id().with("motor_dot"), Sense::click());
+              if r.clicked() {
+                  let now = Instant::now();
+                  self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
+                  self.dot_taps.push(now);
+                  let n = self.dot_taps.len();
+                  if n >= 5 {
+                      self.dot_taps.clear();
+                      self.p.toggle_motor_feature();
+                      self.st.tape_stop = self.p.tape_stop;
+                      self.mark();
+                      self.msg = if self.p.tape_stop {
+                          "MOTOR ON (tape stop)".into()
+                      } else {
+                          "MOTOR OFF".into()
+                      };
+                  } else {
+                      self.msg = format!("MOTOR? {n}/5");
+                  }
+              } else if self.dot_taps.len() == 1 && self.dot_taps[0].elapsed().as_millis() > 450 {
+                  self.dot_taps.clear();
+                  self.p.cycle_wheel_mode();
+              } else if let Some(last) = self.dot_taps.last() {
+                  if last.elapsed().as_millis() > 3000 {
+                      self.dot_taps.clear();
+                  }
+              }
+          }
+          '''
+              insert = insert.replace('\n          ', '\n        ')
+              marker = '        // ---- keys: REC / PLAY / STOP ----'
+              if marker not in t:
+                  raise SystemExit('keys marker missing')
+              t = t.replace(marker, insert + marker, 1)
+              Path('rust/tp7-app/src/ui.rs').write_text(t)
+              print('patched motor_hit, size', len(t))
           PY
-      - name: Cleanup one-shot files
+          # sanity: must be a real rust file
+          test "$(wc -c < rust/tp7-app/src/ui.rs)" -gt 10000
+          grep -q motor_hit rust/tp7-app/src/ui.rs
+      - name: Cleanup one-shot workflow and junk
         run: |
-          rm -f rust/tp7-app/src/ui.b64.* rust/tp7-app/src/ui.rs.zlib.b64
           rm -f .github/workflows/restore-ui-once.yml
+          rm -f rust/tp7-app/src/ui.rs.zlib.b64 rust/tp7-app/src/ui.b64.0 rust/tp7-app/src/ui.b64.1 rust/tp7-app/src/ui.b64.2 rust/tp7-app/src/ui.b64.3
       - name: Commit
         run: |
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git add -A
-          git commit -m "restore: pc ui.rs MOTOR after platter + remove one-shot"
+          git status
+          git commit -m "restore: pc ui.rs with MOTOR 5-tap after platter"
           git push origin HEAD:rust-native-port
