@@ -143,6 +143,7 @@ jobs:
       - name: Generate launcher icons (from public/icon-512.png)
         run: |
           set -e
+          pip3 install --user pillow
           python3 - <<'PY'
           from PIL import Image
           import os
