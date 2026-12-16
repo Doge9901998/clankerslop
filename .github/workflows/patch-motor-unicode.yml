@@ -1,0 +1,30 @@
+name: Patch MOTOR + unicode
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-native-port]
+    paths:
+      - 'scripts/patch_motor_unicode.py'
+      - '.github/workflows/patch-motor-unicode.yml'
+      - 'rust/tp7-app/src/fonts.rs'
+      - 'rust/tp7-mobile-app/src/fonts.rs'
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: rust-native-port
+          fetch-depth: 0
+      - run: python3 scripts/patch_motor_unicode.py
+      - name: Commit
+        run: |
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add -A
+          if git diff --staged --quiet; then echo No changes; else
+            git commit -m "fix: MOTOR 5-tap (large hit + n/5 feedback) + unicode fonts"
+            git push origin HEAD:rust-native-port
+          fi
