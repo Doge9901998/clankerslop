@@ -261,7 +261,7 @@ impl MobileApp {
         // same aspect as PC body (542×783-ish)
         let bh = w * 783.0 / 542.0;
         let cq = w / 100.0;
-        let (resp, p) = ui.allocate_painter(vec2(w + 8.0, bh + 10.0), Sense::hover());
+        let (resp, p) = ui.allocate_painter(vec2(w + 8.0, bh + 10.0 + w * 0.16), Sense::hover());
         let o = pos2(resp.rect.center().x - w / 2.0, resp.rect.min.y + 4.0);
         let fx = |x: f32| o.x + w * x / 100.0;
         let fy = |y: f32| o.y + bh * y / 100.0;
@@ -421,9 +421,9 @@ impl MobileApp {
         );
 
         // bottom keys: REC · PLAY · STOP (hardware layout)
-        let key_y = fy(76.5);
-        let key_h = bh * 0.20;
-        let key_w = w * 0.24;
+        let key_y = fy(75.9);
+        let key_h = bh * 0.241;
+        let key_w = w * 0.238;
         let keys = [
             ("rec", fx(2.0), "●"),
             ("pp", fx(28.0), if self.eng.is_playing() { "❚❚" } else { "▶" }),
@@ -472,7 +472,53 @@ impl MobileApp {
             }
         }
 
-        // side prev / next as small tabs on the right of keys
+        
+        // VU meters (PC layout)
+        for x in [84.9f32, 90.8] {
+            let slot = Rect::from_min_size(pos2(fx(x), fy(76.1)), vec2(w * 0.013, bh * 0.204));
+            p.rect_filled(slot.expand(0.5), 1.0, h(0x2a2a2a));
+            p.rect_filled(slot, 1.0, h(0x050505));
+        }
+        let lvl = self.eng.level();
+        let n1 = ((lvl * 1.6 * 16.0).ceil() as i32).min(16);
+        let n2 = ((lvl * 0.93 * 1.6 * 16.0).ceil() as i32).min(16);
+        let mr = Rect::from_min_size(pos2(fx(79.0), fy(76.1)), vec2(w * 0.18, bh * 0.204));
+        let (sx, sy) = (mr.width() / 98.0, mr.height() / 160.0);
+        for (cx, n) in [(35.5f32, n1), (67.5, n2)] {
+            for i in 0..16 {
+                let r = Rect::from_min_size(
+                    mr.min + vec2((cx - 2.0) * sx, (150.0 - i as f32 * 10.0) * sy),
+                    vec2(4.0 * sx, 8.0 * sy),
+                );
+                let col = if i < n {
+                    if i > 12 { ORANGE } else { h(0xe4e4e4) }
+                } else {
+                    h(0x454545)
+                };
+                p.rect_filled(r, 0.0, col);
+            }
+        }
+
+        // volume knob (below body, PC position)
+        let kn = Rect::from_min_size(pos2(fx(76.6), fy(100.0)), vec2(w * 0.198, bh * 0.139));
+        let knresp = ui.interact(kn, ui.id().with("knob"), Sense::drag());
+        if knresp.dragged() {
+            let v = (self.eng.volume() + knresp.drag_delta().x as f64 / 200.0).clamp(0.0, 1.5);
+            self.eng.set_volume(v);
+        }
+        p.rect_filled(kn.expand(0.5), 2.0, Color32::BLACK);
+        p.rect_filled(kn, 2.0, h(0x0a0a0a));
+        {
+            let off = (self.eng.volume() as f32 * 300.0) % 8.0;
+            let mut x = kn.min.x - kn.height() + off;
+            while x < kn.max.x + kn.height() {
+                p.line_segment([pos2(x, kn.max.y), pos2(x + kn.height(), kn.min.y)], Stroke::new(1.0, h(0x2b2b2b)));
+                p.line_segment([pos2(x, kn.min.y), pos2(x + kn.height(), kn.max.y)], Stroke::new(1.0, h(0x2b2b2b)));
+                x += 8.0;
+            }
+        }
+
+// side prev / next as small tabs on the right of keys
         let side_y = key_y + key_h * 0.25;
         for (id, yoff, label, delta) in [
             ("prev", 0.0_f32, "◀", -1isize),
