@@ -1,6 +1,7 @@
 //! Load system fonts so CJK / emoji / non-Latin titles render.
-egui uses a small default set that drops most Unicode glyphs.
+//! egui's default set drops most Unicode glyphs.
 use eframe::egui;
+use std::sync::Arc;
 
 pub fn install(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -12,12 +13,10 @@ pub fn install(ctx: &egui::Context) {
                 continue;
             }
             let name = format!("sys{}", loaded.len());
-            fonts.font_data.insert(
-                name.clone(),
-                egui::FontData::from_owned(bytes).into(),
-            );
+            fonts
+                .font_data
+                .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
             loaded.push(name);
-            // A couple of faces is enough — avoid loading every TTF on the device.
             if loaded.len() >= 3 {
                 break;
             }
@@ -29,7 +28,6 @@ pub fn install(ctx: &egui::Context) {
         return;
     }
 
-    // Prefer system fonts first so missing glyphs fall through to egui built-ins.
     for family in [
         egui::FontFamily::Proportional,
         egui::FontFamily::Monospace,
@@ -48,8 +46,8 @@ pub fn install(ctx: &egui::Context) {
 fn candidate_fonts() -> Vec<String> {
     let mut v = Vec::new();
 
-    // Android
     for p in [
+        // Android
         "/system/fonts/NotoSansCJK-Regular.ttc",
         "/system/fonts/NotoSansSC-Regular.otf",
         "/system/fonts/NotoSansJP-Regular.otf",
@@ -58,51 +56,34 @@ fn candidate_fonts() -> Vec<String> {
         "/system/fonts/Roboto-Regular.ttf",
         "/system/fonts/DroidSansFallback.ttf",
         "/system/fonts/NotoSans-Regular.ttf",
-    ] {
-        v.push(p.into());
-    }
-
-    // Linux desktop
-    for p in [
+        // Linux
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ] {
-        v.push(p.into());
-    }
-
-    // macOS
-    for p in [
+        // macOS
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
         "/System/Library/Fonts/AppleSDGothicNeo.ttc",
         "/Library/Fonts/Arial Unicode.ttf",
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
-    ] {
-        v.push(p.into());
-    }
-
-    // Windows
-    for p in [
-        r"C:\Windows\Fonts\msyh.ttc",       // Microsoft YaHei
+        // Windows
+        r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\msyh.ttf",
-        r"C:\Windows\Fonts\malgun.ttf",     // Korean
-        r"C:\Windows\Fonts\meiryo.ttc",     // Japanese
-        r"C:\Windows\Fonts\seguiemj.ttf",   // emoji
+        r"C:\Windows\Fonts\malgun.ttf",
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\seguiemj.ttf",
         r"C:\Windows\Fonts\arial.ttf",
         r"C:\Windows\Fonts\segoeui.ttf",
     ] {
         v.push(p.into());
     }
 
-    // Optional override
     if let Ok(extra) = std::env::var("TP7_FONT") {
         v.insert(0, extra);
     }
-
     v
 }

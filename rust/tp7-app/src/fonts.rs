@@ -1,5 +1,6 @@
 //! Load system fonts so CJK / emoji / non-Latin titles render.
 use eframe::egui;
+use std::sync::Arc;
 
 pub fn install(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -11,10 +12,9 @@ pub fn install(ctx: &egui::Context) {
                 continue;
             }
             let name = format!("sys{}", loaded.len());
-            fonts.font_data.insert(
-                name.clone(),
-                egui::FontData::from_owned(bytes).into(),
-            );
+            fonts
+                .font_data
+                .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
             loaded.push(name);
             if loaded.len() >= 3 {
                 break;
