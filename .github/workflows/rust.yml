@@ -50,7 +50,7 @@ jobs:
           cargo build --release -p tp7
           cargo build --release -p tp7-mobile-app
           cp target/release/tp7.exe ../tp7-rs-windows.exe
-          cp target/release/tp7-mobile.exe ../tp7-mobile-windows.exe
+          cp target/release/tp7-mobile-app.exe ../tp7-mobile-windows.exe
       - uses: actions/upload-artifact@v4
         with:
           name: tp7-rs-windows
@@ -74,7 +74,7 @@ jobs:
           cargo build --release -p tp7
           cargo build --release -p tp7-mobile-app
           cp target/release/tp7 ../tp7-rs-linux
-          cp target/release/tp7-mobile ../tp7-mobile-linux
+          cp target/release/tp7-mobile-app ../tp7-mobile-linux
       - uses: actions/upload-artifact@v4
         with:
           name: tp7-rs-linux
