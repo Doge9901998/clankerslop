@@ -8,6 +8,7 @@ on:
     paths:
       - 'rust/**'
       - 'android-overrides/**'
+      - 'public/icon-*.png'
       - '.github/workflows/tp7-rust.yml'
 
 permissions:
@@ -139,6 +140,32 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
 
+      - name: Generate launcher icons (from public/icon-512.png)
+        run: |
+          set -e
+          python3 - <<'PY'
+          from PIL import Image
+          import os
+          src = Image.open("public/icon-512.png").convert("RGBA")
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          base = "rust/tp7-mobile-app/android-res"
+          for folder, size in sizes.items():
+              d = os.path.join(base, folder)
+              os.makedirs(d, exist_ok=True)
+              im = src.resize((size, size), Image.Resampling.LANCZOS)
+              path = os.path.join(d, "ic_launcher.png")
+              im.save(path, "PNG")
+              print(folder, size, os.path.getsize(path))
+          print("icons ready")
+          PY
+          find rust/tp7-mobile-app/android-res -type f | sort
+
       - name: Build APK (aarch64)
         working-directory: rust
         run: |
@@ -179,16 +206,20 @@ jobs:
           "$ZIPALIGN" -f -p 4 tp7-rust.apk tp7-rust-aligned.apk || cp tp7-rust.apk tp7-rust-aligned.apk
           "$AS" sign --ks "$KS" --ks-key-alias androiddebugkey \
             --ks-pass pass:android --key-pass pass:android \
-            --out tp7.apk tp7-rust-aligned.apk
-          "$AS" verify --print-certs tp7.apk | tee /tmp/cert.txt
+            --out tp-7.apk tp7-rust-aligned.apk
+          "$AS" verify --print-certs tp-7.apk | tee /tmp/cert.txt
           WANT=$(keytool -list -keystore "$KS" -storepass android -alias androiddebugkey | grep -o 'SHA-256): .*' | sed 's/SHA-256): //' | tr -d ':' | tr 'A-F' 'a-f')
           grep -qi "$WANT" /tmp/cert.txt || { echo "::error::APK not signed with fixed key"; cat /tmp/cert.txt; exit 1; }
-          echo "Signed OK"
+          echo "Signed OK as tp-7.apk"
+          # also keep legacy name for older links
+          cp tp-7.apk tp7.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: tp7-rust-android-apk
-          path: tp7.apk
+          path: |
+            tp-7.apk
+            tp7.apk
           if-no-files-found: error
 
   release:
@@ -206,4 +237,4 @@ jobs:
           gh release delete "$TAG" --repo "${{ github.repository }}" --yes 2>/dev/null || true
           gh release create "$TAG" out/* --repo "${{ github.repository }}" --prerelease \
             --title "TP-7 (Rust) $TAG" \
-            --notes "Rust build $TAG — Windows, Linux, Android APK."
+            --notes "Rust build $TAG — Windows, Linux, Android APK (tp-7.apk with launcher icon)."
