@@ -1,0 +1,95 @@
+name: Patch MOTOR once
+on:
+  push:
+    branches: [rust-native-port]
+    paths: ['.github/workflows/patch-motor-once.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: rust-native-port }
+      - name: Move MOTOR interact after platter
+        run: |
+          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('rust/tp7-app/src/ui.rs')
+          t = p.read_text()
+          if 'motor_hit' in t and 'after wheel so clicks are not stolen' in t:
+              print('already patched')
+              raise SystemExit(0)
+          # Remove early motor interact block (Generous hit ...)
+          pat = re.compile(
+              r"\n        // Generous hit target so 5-tap is easy on trackpads / touch\.\n"
+              r"        let r = ui\.interact\(Rect::from_center_size\(dot_c, vec2\(\(dr \* 8\.0\)\.max\(36\.0\), \(dr \* 8\.0\)\.max\(36\.0\)\)\), ui\.id\(\)\.with\(\"motor_dot\"\), Sense::click\(\)\);\n"
+              r"        if r\.clicked\(\) \{.*?\n        \} else if !self\.dot_taps\.is_empty\(\) \{.*?\n        \}",
+              re.S,
+          )
+          m = pat.search(t)
+          if not m:
+              # broader
+              pat2 = re.compile(
+                  r"\n        // Generous hit target.*?\n        \} else if !self\.dot_taps\.is_empty\(\).*?\n        \}",
+                  re.S,
+              )
+              m = pat2.search(t)
+          if not m:
+              raise SystemExit('motor block not found')
+          t = t[:m.start()] + (
+              "\n        // MOTOR hit target — interact registered after platter\n"
+              "        let motor_hit = Rect::from_center_size(dot_c, vec2((dr * 12.0).max(56.0), (dr * 12.0).max(56.0)));"
+          ) + t[m.end():]
+          marker = '        // ---- keys: REC / PLAY / STOP ----'
+          if marker not in t:
+              raise SystemExit('keys marker missing')
+          handler = '''
+        // ---- MOTOR secret: 5-tap the indicator light (after wheel so clicks are not stolen) ----
+        {
+            let r = ui.interact(motor_hit, ui.id().with("motor_dot"), Sense::click());
+            if r.clicked() {
+                let now = Instant::now();
+                self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
+                self.dot_taps.push(now);
+                let n = self.dot_taps.len();
+                if n >= 5 {
+                    self.dot_taps.clear();
+                    self.p.toggle_motor_feature();
+                    self.st.tape_stop = self.p.tape_stop;
+                    self.mark();
+                    self.msg = if self.p.tape_stop {
+                        "MOTOR ON (tape stop)".into()
+                    } else {
+                        "MOTOR OFF".into()
+                    };
+                } else {
+                    self.msg = format!("MOTOR? {n}/5");
+                }
+            } else if self.dot_taps.len() == 1 && self.dot_taps[0].elapsed().as_millis() > 450 {
+                self.dot_taps.clear();
+                self.p.cycle_wheel_mode();
+            } else if let Some(last) = self.dot_taps.last() {
+                if last.elapsed().as_millis() > 3000 {
+                    self.dot_taps.clear();
+                }
+            }
+        }
+'''
+          t = t.replace(marker, handler + marker, 1)
+          p.write_text(t)
+          print('patched', len(t))
+          PY
+          grep -q motor_hit rust/tp7-app/src/ui.rs
+      - name: Cleanup
+        run: rm -f .github/workflows/patch-motor-once.yml
+      - name: Commit
+        run: |
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add -A
+          git commit -m "fix(pc): MOTOR 5-tap after platter (wheel no longer steals)"
+          git push origin HEAD:rust-native-port
