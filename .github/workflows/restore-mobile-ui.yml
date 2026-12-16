@@ -1,0 +1,23 @@
+name: restore-mobile-ui
+on: workflow_dispatch
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+          ref: rust-native-port
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Restore ui.rs from d21020d
+        run: |
+          git show d21020d:rust/tp7-mobile-app/src/ui.rs > rust/tp7-mobile-app/src/ui.rs
+          wc -l rust/tp7-mobile-app/src/ui.rs
+          head -5 rust/tp7-mobile-app/src/ui.rs
+      - name: Commit
+        run: |
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add rust/tp7-mobile-app/src/ui.rs
+          git commit -m "fix(mobile-ui): restore full 740-line black-edition chassis from d21020d" || echo "no change"
+          git push
