@@ -1,7 +1,7 @@
 //! Packet-streaming decoder: never materializes a full PCM buffer.
-//! Decodes ahead of the playhead into the MobileEngine sliding window.
+//! Decodes ahead of the playhead into the MobileEngine sliding window (i16).
 
-use crate::{Chunk, MobileEngine, CHUNK_SECS, REVERSE_WINDOW_SECS};
+use crate::{Chunk, MobileEngine, PREFETCH_SECS, WINDOW_SECS};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,25 +35,52 @@ impl StreamHandle {
     }
 }
 
-/// Start a background decoder that feeds `eng` from `path`.
-/// Only keeps ~REVERSE_WINDOW_SECS of audio in the engine.
+/// Background decoder: only keeps ~WINDOW_SECS of i16 PCM in the engine.
 pub fn start_stream(eng: Arc<MobileEngine>, path: PathBuf) -> Result<StreamHandle, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_t = stop.clone();
     let eng_t = eng.clone();
 
-    // probe once for total frames / rate
     let (rate, channels, total) = probe_meta(&path)?;
+    let _ = eng.open(&path);
     eng.set_total_frames(total.unwrap_or(0));
-    {
-        // reset engine path
-        let _ = eng.open(&path);
-        eng.set_total_frames(total.unwrap_or(0));
-    }
 
     let join = thread::spawn(move || {
-        if let Err(e) = decode_loop(&eng_t, &path, rate, channels, stop_t.clone()) {
-            log::warn!("stream decode ended: {e}");
+        // Outer loop: restart decode from a seek position when requested.
+        loop {
+            if stop_t.load(Ordering::Relaxed) {
+                break;
+            }
+            let start_secs = eng_t.take_seek_request().unwrap_or(0.0);
+            if let Err(e) = decode_from(&eng_t, &path, rate, channels, start_secs, stop_t.clone()) {
+                log::warn!("stream decode: {e}");
+            }
+            // Wait for next seek or stop
+            let mut waited = 0;
+            while !stop_t.load(Ordering::Relaxed) {
+                if eng_t.take_seek_request().is_some() {
+                    // put it back by seeking again
+                    break;
+                }
+                // Peek without consuming: if playing near edge, keep alive
+                thread::sleep(std::time::Duration::from_millis(40));
+                waited += 1;
+                if waited > 2 && eng_t.take_seek_request().is_none() {
+                    // idle — check again for seek via position gap is handled by open/seek_secs
+                    if !eng_t.is_playing() {
+                        continue;
+                    }
+                    // If window is empty while playing, restart from current pos
+                    if eng_t.window_bytes() == 0 {
+                        let t = eng_t.position_secs();
+                        eng_t.seek_secs(t);
+                        break;
+                    }
+                }
+            }
+            if stop_t.load(Ordering::Relaxed) {
+                break;
+            }
         }
     });
 
@@ -94,23 +121,21 @@ fn probe_meta(path: &Path) -> Result<(u32, u16, Option<u64>), String> {
         .map(|c| c.count())
         .unwrap_or(2)
         .clamp(1, 2) as u16;
-    let total = track
-        .codec_params
-        .n_frames
-        .or_else(|| {
-            let tb = track.codec_params.time_base?;
-            let frames = track.codec_params.n_frames?;
-            Some(frames)
-        });
-    // n_frames is already in frames when present
-    Ok((rate, ch, track.codec_params.n_frames))
+    let total = track.codec_params.n_frames.or_else(|| {
+        track
+            .codec_params
+            .sample_rate
+            .and_then(|_| None)
+    });
+    Ok((rate, ch, total))
 }
 
-fn decode_loop(
+fn decode_from(
     eng: &MobileEngine,
     path: &Path,
-    _rate_hint: u32,
-    _ch_hint: u16,
+    mut rate: u32,
+    mut channels: u16,
+    start_secs: f64,
     stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
@@ -129,7 +154,7 @@ fn decode_loop(
             },
             &MetadataOptions::default(),
         )
-        .map_err(|_| "not a supported audio file".to_string())?;
+        .map_err(|e| e.to_string())?;
     let mut fmt = probed.format;
     let track = fmt
         .tracks()
@@ -140,29 +165,40 @@ fn decode_loop(
     let id = track.id;
     let mut dec = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|_| "unsupported codec".to_string())?;
+        .map_err(|e| e.to_string())?;
 
+    let start_frame = (start_secs.max(0.0) * rate as f64) as u64;
+    // Time-seek when the demuxer supports it
+    let tb = track.codec_params.time_base;
+    if start_frame > 0 {
+        if let Some(tb) = tb {
+            let ts = tb.calc_time(start_frame);
+            let _ = fmt.seek(
+                symphonia::core::formats::SeekMode::Accurate,
+                symphonia::core::formats::SeekTo::Time {
+                    time: ts,
+                    track_id: Some(id),
+                },
+            );
+        }
+    }
+
+    let chunk_frames = ((2.0_f64) * rate as f64).max(256.0) as usize;
+    let mut pending: Vec<i16> = Vec::with_capacity(chunk_frames * channels as usize);
+    let mut frame_pos = start_frame;
     let mut sb: Option<SampleBuffer<f32>> = None;
-    let mut frame_pos: u64 = 0;
-    let mut pending: Vec<f32> = Vec::new();
-    let mut rate = track.codec_params.sample_rate.unwrap_or(44100);
-    let mut channels: u16 = track
-        .codec_params
-        .channels
-        .map(|c| c.count())
-        .unwrap_or(2)
-        .clamp(1, 2) as u16;
-    let chunk_frames = ((CHUNK_SECS * rate as f64) as usize).max(256);
+    let max_ahead = ((WINDOW_SECS + PREFETCH_SECS) * rate as f64) as u64;
 
-    // target: keep window filled a bit ahead of playhead
     while !stop.load(Ordering::Relaxed) {
-        // backpressure: if window already has enough ahead, wait
-        let pos = eng.position_secs();
-        let ahead_need = REVERSE_WINDOW_SECS * 0.85;
-        // crude: if window_bytes large and pos not near end, sleep
-        if eng.window_bytes() > (ahead_need * rate as f64 * channels as f64 * 4.0) as usize {
-            thread::sleep(std::time::Duration::from_millis(30));
-            // still ok to continue decoding slowly
+        // Back-pressure: don't decode far ahead of the playhead
+        let pos = (eng.position_secs() * rate as f64) as u64;
+        if frame_pos > pos.saturating_add(max_ahead) {
+            thread::sleep(std::time::Duration::from_millis(25));
+            // New seek requested?
+            if eng.take_seek_request().is_some() {
+                return Ok(());
+            }
+            continue;
         }
 
         let pkt = match fmt.next_packet() {
@@ -178,28 +214,30 @@ fn decode_loop(
                 let spec = *buf.spec();
                 rate = spec.rate;
                 channels = spec.channels.count().clamp(1, 2) as u16;
-                if sb.as_ref().map_or(true, |s| s.capacity() < buf.capacity() * channels as usize)
+                if sb.as_ref()
+                    .map_or(true, |s| s.capacity() < buf.capacity() * channels as usize)
                 {
                     sb = Some(SampleBuffer::new(buf.capacity() as u64, spec));
                 }
                 let s = sb.as_mut().unwrap();
                 s.copy_interleaved_ref(buf);
                 let samples = s.samples();
-                // downmix >2ch to stereo/mono
                 let ch_in = spec.channels.count();
                 if ch_in <= 2 {
-                    pending.extend_from_slice(samples);
+                    for &v in samples {
+                        pending.push((v.clamp(-1.0, 1.0) * 32767.0) as i16);
+                    }
                 } else {
                     for f in samples.chunks(ch_in) {
-                        pending.push(f[0]);
+                        pending.push((f[0].clamp(-1.0, 1.0) * 32767.0) as i16);
                         if channels > 1 {
-                            pending.push(f[1]);
+                            pending.push((f.get(1).copied().unwrap_or(f[0]).clamp(-1.0, 1.0) * 32767.0) as i16);
                         }
                     }
                 }
                 while pending.len() >= chunk_frames * channels as usize {
                     let n = chunk_frames * channels as usize;
-                    let chunk_samples: Vec<f32> = pending.drain(..n).collect();
+                    let chunk_samples: Vec<i16> = pending.drain(..n).collect();
                     let frames = chunk_samples.len() / channels as usize;
                     eng.feed_chunk(Chunk {
                         start_frame: frame_pos,
@@ -213,9 +251,12 @@ fn decode_loop(
             Err(SErr::DecodeError(_)) => continue,
             Err(_) => break,
         }
+
+        if eng.take_seek_request().is_some() {
+            return Ok(());
+        }
     }
 
-    // flush remainder
     if !pending.is_empty() && !stop.load(Ordering::Relaxed) {
         let frames = pending.len() / channels.max(1) as usize;
         if frames > 0 {
