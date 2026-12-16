@@ -23,6 +23,8 @@ pub struct Settings {
     pub dark: bool,
     pub volume: f32,
     pub auto_update: bool,
+    /// tag of the last update we already auto-downloaded (skip repeat)
+    pub last_offered_update: String,
     pub lyric: bool,
     pub np_key: String,
     pub cues: HashMap<String, Vec<f64>>,
@@ -41,6 +43,7 @@ impl Default for Settings {
             dark: false,
             volume: 0.8,
             auto_update: true,
+            last_offered_update: String::new(),
             lyric: true,
             np_key: String::new(),
             cues: HashMap::new(),
@@ -59,7 +62,10 @@ pub fn dir() -> PathBuf {
     d
 }
 pub fn load() -> Settings {
-    std::fs::read_to_string(dir().join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    std::fs::read_to_string(dir().join("settings.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 pub fn save(s: &Settings) {
     if let Ok(j) = serde_json::to_string_pretty(s) {
