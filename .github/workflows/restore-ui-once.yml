@@ -3,7 +3,7 @@ on:
   push:
     branches: [rust-native-port]
     paths:
-      - 'rust/tp7-app/src/ui.rs.zlib.b64'
+      - 'rust/tp7-app/src/ui.b64.*'
       - '.github/workflows/restore-ui-once.yml'
   workflow_dispatch:
 permissions:
@@ -14,26 +14,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { ref: rust-native-port }
-      - name: Decompress ui.rs
+      - name: Assemble and decompress ui.rs
         run: |
           set -e
           python3 - <<'PY'
           import base64, zlib
           from pathlib import Path
-          b = Path('rust/tp7-app/src/ui.rs.zlib.b64').read_text().strip()
+          parts = [Path(f'rust/tp7-app/src/ui.b64.{i}').read_text().strip() for i in range(4)]
+          b = ''.join(parts)
           data = zlib.decompress(base64.b64decode(b))
           Path('rust/tp7-app/src/ui.rs').write_bytes(data)
           print('restored', len(data), 'bytes')
-          assert b'MOTOR secret' in data or b'motor_hit' in data
+          assert b'motor_hit' in data, data[:200]
           PY
-      - name: Remove one-shot files
+      - name: Cleanup one-shot files
         run: |
-          rm -f rust/tp7-app/src/ui.rs.zlib.b64
+          rm -f rust/tp7-app/src/ui.b64.* rust/tp7-app/src/ui.rs.zlib.b64
           rm -f .github/workflows/restore-ui-once.yml
       - name: Commit
         run: |
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git add -A
-          git commit -m "restore: pc ui.rs with MOTOR 5-tap after platter"
+          git commit -m "restore: pc ui.rs MOTOR after platter + remove one-shot"
           git push origin HEAD:rust-native-port
