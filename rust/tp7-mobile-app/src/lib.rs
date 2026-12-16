@@ -2,6 +2,7 @@
 mod audio;
 mod fonts;
 mod ui;
+mod bg;
 
 use eframe::egui;
 
