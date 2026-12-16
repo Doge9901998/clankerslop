@@ -1,6 +1,7 @@
 name: TP-7 Rust
 
 # Desktop (Windows/Linux) + Android APK in one pipeline.
+# Mobile app is Android-only — do not compile tp7-mobile-app for PC.
 on:
   workflow_dispatch:
   push:
@@ -37,9 +38,6 @@ jobs:
           code=${PIPESTATUS[0]}
           grep -E "panicked|FAILED|^error|failed" -A3 test.log | head -30 | while IFS= read -r l; do echo "::error::$l"; done
           exit $code
-      - name: Desktop mobile-app compiles
-        working-directory: rust
-        run: cargo build -p tp7-mobile-app --release
 
   windows:
     needs: test
@@ -49,7 +47,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
-      - name: Build desktop + mobile-app
+      - name: Build desktop (tp7 only)
         working-directory: rust
         shell: bash
         env:
@@ -58,15 +56,11 @@ jobs:
           export TP7_BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "TP7_TAG=$TP7_TAG TP7_BUILT=$TP7_BUILT"
           cargo build --release -p tp7
-          cargo build --release -p tp7-mobile-app
           cp target/release/tp7.exe ../tp7-rs-windows.exe
-          cp target/release/tp7-mobile-app.exe ../tp7-mobile-windows.exe
       - uses: actions/upload-artifact@v4
         with:
           name: tp7-rs-windows
-          path: |
-            tp7-rs-windows.exe
-            tp7-mobile-windows.exe
+          path: tp7-rs-windows.exe
 
   linux:
     needs: test
@@ -78,7 +72,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
-      - name: Build desktop + mobile-app
+      - name: Build desktop (tp7 only)
         working-directory: rust
         env:
           TP7_TAG: rs-${{ github.run_number }}
@@ -86,15 +80,11 @@ jobs:
           export TP7_BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "TP7_TAG=$TP7_TAG TP7_BUILT=$TP7_BUILT"
           cargo build --release -p tp7
-          cargo build --release -p tp7-mobile-app
           cp target/release/tp7 ../tp7-rs-linux
-          cp target/release/tp7-mobile-app ../tp7-mobile-linux
       - uses: actions/upload-artifact@v4
         with:
           name: tp7-rs-linux
-          path: |
-            tp7-rs-linux
-            tp7-mobile-linux
+          path: tp7-rs-linux
 
   android:
     needs: test
@@ -238,4 +228,4 @@ jobs:
           gh release delete "$TAG" --repo "${{ github.repository }}" --yes 2>/dev/null || true
           gh release create "$TAG" out/* --repo "${{ github.repository }}" --prerelease \
             --title "TP-7 (Rust) $TAG" \
-            --notes "Rust build $TAG — Windows, Linux, Android APK (tp-7.apk with launcher icon)."
+            --notes "Rust build $TAG — Windows, Linux, Android APK (tp-7.apk with launcher icon). Mobile app is Android-only."
