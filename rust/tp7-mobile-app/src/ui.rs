@@ -134,6 +134,8 @@ pub struct MobileApp {
     motor_on: bool,
     dot_taps: Vec<Instant>,
     wheel_angle: f64,
+    wheel_drag_last: Option<f32>,
+    last_bg_playing: bool,
     last_pause: Option<Instant>,
     released: bool,
     audio_started: bool,
@@ -159,6 +161,8 @@ impl MobileApp {
             motor_on: false,
             dot_taps: vec![],
             wheel_angle: 0.0,
+            wheel_drag_last: None,
+            last_bg_playing: false,
             last_pause: None,
             released: false,
             audio_started: false,
@@ -359,6 +363,13 @@ impl eframe::App for MobileApp {
             });
         });
 
+        // Keep audio alive in background (wake lock / sticky intent on Android).
+        let playing = self.eng.is_playing();
+        if playing != self.last_bg_playing {
+            crate::bg::set_playing(playing);
+            self.last_bg_playing = playing;
+        }
+
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
@@ -503,13 +514,53 @@ impl MobileApp {
                 painter.circle_filled(p - vec2(hr * 0.02, hr * 0.02), hr * 0.04, th.hd1);
             }
         }
-        // wheel drag
-        let wresp = ui.interact(Rect::from_center_size(wc, vec2(dia, dia)), ui.id().with("wheel"), Sense::click_and_drag());
+        // wheel drag — Seek / Speed / Scratch (matches desktop player)
+        let wresp = ui.interact(
+            Rect::from_center_size(wc, vec2(dia, dia)),
+            ui.id().with("wheel"),
+            Sense::click_and_drag(),
+        );
+        if wresp.drag_started() {
+            self.wheel_drag_last = None;
+        }
         if wresp.dragged() {
-            let dx = wresp.drag_delta().x as f64;
-            self.wheel_angle += dx * 0.015;
-            let spd = (self.eng.speed() + dx * 0.003).clamp(0.25, 4.0);
-            self.eng.set_speed(spd);
+            // Angular delta from center for accurate platter feel
+            if let Some(pos) = wresp.interact_pointer_pos() {
+                let v = pos - wc;
+                let ang = v.y.atan2(v.x);
+                if let Some(prev) = self.wheel_drag_last {
+                    let mut d = (ang - prev).to_degrees() as f64;
+                    if d > 180.0 {
+                        d -= 360.0;
+                    }
+                    if d < -180.0 {
+                        d += 360.0;
+                    }
+                    self.wheel_angle += d.to_radians();
+                    self.eng.wheel_nudge(d);
+                }
+                self.wheel_drag_last = Some(ang);
+            } else {
+                let dx = wresp.drag_delta().x as f64;
+                self.wheel_angle += dx * 0.015;
+                self.eng.wheel_nudge(dx * 0.8);
+            }
+        }
+        if wresp.drag_stopped() {
+            self.wheel_drag_last = None;
+        }
+        // Hub click cycles wheel mode
+        let hub_r = dia * 0.262 / 2.0;
+        if ui
+            .interact(
+                Rect::from_center_size(wc, vec2(hub_r * 2.2, hub_r * 2.2)),
+                ui.id().with("wheel_hub"),
+                Sense::click(),
+            )
+            .clicked()
+        {
+            let m = self.eng.cycle_wheel();
+            self.msg = format!("WHEEL {}", m.label());
         }
 
         // ---- indicator LED (MOTOR 5-tap) ----
@@ -694,6 +745,10 @@ impl MobileApp {
                 let m = self.eng.cycle_loop();
                 self.msg = format!("LOOP {:?}", m);
             }
+            if btn(ui, "WHEEL", false).clicked() {
+                let m = self.eng.cycle_wheel();
+                self.msg = format!("WHEEL {}", m.label());
+            }
             if btn(ui, "REV", false).clicked() {
                 let r = !self.eng.reverse();
                 self.eng.set_reverse(r);
@@ -725,10 +780,11 @@ impl MobileApp {
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(format!(
-                "{}  ·  {:.2} MB{}",
+                "{}  ·  {:.2} MB{}  ·  {}",
                 self.msg,
                 self.eng.window_bytes() as f64 / (1024.0 * 1024.0),
-                if self.motor_on { "  ·  MOTOR" } else { "" }
+                if self.motor_on { "  ·  MOTOR" } else { "" },
+                self.eng.wheel_mode().label()
             ))
             .size(12.0)
             .color(h(0xaaaaaa)),
