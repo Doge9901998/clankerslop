@@ -10,7 +10,6 @@ mod stream;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use thiserror::Error;
 
 pub use stream::{start_stream, StreamHandle};
@@ -74,7 +73,6 @@ impl WindowBuffer {
         if self.max_frames == 0 && chunk.sample_rate > 0 {
             self.max_frames = (WINDOW_SECS * chunk.sample_rate as f64) as u64;
         }
-        // Drop duplicate / overlapping older data with same start
         while self
             .chunks
             .back()
@@ -101,7 +99,6 @@ impl WindowBuffer {
         }
     }
 
-    /// Trim aggressively relative to playhead (keep a little behind for reverse).
     pub fn trim_to_pos(&mut self, pos: u64, behind: u64, ahead_max: u64) {
         let lo = pos.saturating_sub(behind);
         let hi = pos.saturating_add(ahead_max);
@@ -187,7 +184,6 @@ struct MobileInner {
     total_frames: Option<u64>,
     playing: bool,
     speed: f64,
-    /// Semitones pitch offset (rate-coupled for low CPU — scales playback rate).
     pitch_semis: f64,
     reverse: bool,
     volume: f32,
@@ -201,7 +197,6 @@ struct MobileInner {
     ended: bool,
     out_rate: f64,
     title: String,
-    /// Soft seek request for the decoder thread (seconds).
     seek_request: Option<f64>,
 }
 
@@ -295,13 +290,11 @@ impl MobileEngine {
         g.motor = 1.0;
     }
 
-    /// PLAY/PAUSE with optional MOTOR wind (tape-stop).
     pub fn toggle(&self, imm: bool) {
         let mut g = self.inner.lock();
         if g.tape_stop && !imm {
             if let Some(ref a) = g.motor_anim {
                 if a.to == 0.0 {
-                    // reverse wind-down → wind up
                     let from = g.motor;
                     g.motor_anim = Some(MotorAnim {
                         from,
@@ -325,7 +318,6 @@ impl MobileEngine {
                 });
                 return;
             }
-            // wind up from stop
             g.motor = 0.0;
             g.playing = true;
             g.ended = false;
@@ -365,7 +357,6 @@ impl MobileEngine {
         g.pos = t * g.sample_rate as f64;
         g.ended = false;
         g.seek_request = Some(t);
-        // Drop window so decoder refills around new position (saves RAM + avoids stale audio)
         g.window.clear();
     }
 
@@ -492,7 +483,6 @@ impl MobileEngine {
         self.seek_secs(to);
     }
 
-    /// Drop the PCM window (pause / background) — biggest RAM win.
     pub fn release_window(&self) {
         let mut g = self.inner.lock();
         g.window.clear();
@@ -522,6 +512,10 @@ impl MobileEngine {
         self.inner.lock().window.approx_bytes()
     }
 
+    pub fn channels(&self) -> u16 {
+        self.inner.lock().channels
+    }
+
     pub fn took_ended(&self) -> bool {
         let mut g = self.inner.lock();
         let e = g.ended;
@@ -531,36 +525,40 @@ impl MobileEngine {
         e
     }
 
-    /// Advance MOTOR animation (call from UI tick with frame dt).
+    /// Advance MOTOR animation — copy fields first to avoid E0499 double-borrow.
     pub fn tick_motor(&self, dt: f64) {
         let mut g = self.inner.lock();
-        if let Some(ref mut a) = g.motor_anim {
-            a.t += dt;
-            let u = if a.dur > 0.0 {
-                (a.t / a.dur).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let mm = if a.to == 0.0 {
-                a.from * (1.0 - u)
-            } else {
-                a.from + (a.to - a.from) * (1.0 - (1.0 - u) * (1.0 - u))
-            };
-            g.motor = mm;
-            if u >= 1.0 {
-                let pause = a.pause_after;
-                g.motor_anim = None;
-                if pause {
-                    g.playing = false;
-                    g.motor = 1.0;
-                } else {
-                    g.motor = 1.0;
-                }
+        let Some(a) = g.motor_anim.as_ref() else {
+            return;
+        };
+        let from = a.from;
+        let to = a.to;
+        let dur = a.dur;
+        let pause_after = a.pause_after;
+        let t = a.t + dt;
+        let u = if dur > 0.0 {
+            (t / dur).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let mm = if to == 0.0 {
+            from * (1.0 - u)
+        } else {
+            from + (to - from) * (1.0 - (1.0 - u) * (1.0 - u))
+        };
+        g.motor = mm;
+        if u >= 1.0 {
+            g.motor_anim = None;
+            if pause_after {
+                g.playing = false;
             }
+            g.motor = 1.0;
+        } else if let Some(ref mut a) = g.motor_anim {
+            a.t = t;
         }
     }
 
-    /// Fill interleaved float output. No heap allocation.
+    /// Fill interleaved float output. Preserves stereo (L/R) when channels >= 2.
     pub fn render(&self, out: &mut [f32], ch: usize) {
         let ch = ch.max(1);
         let mut g = self.inner.lock();
@@ -572,7 +570,6 @@ impl MobileEngine {
         let nfr = out.len() / ch;
         let src_rate = g.sample_rate.max(1) as f64;
         let step_base = src_rate / g.out_rate;
-        // Pitch is rate-coupled (cheap): one multiply, no phase vocoder.
         let pitch = 2f64.powf(g.pitch_semis / 12.0);
         let rate = (g.speed * g.motor.max(0.0) * pitch).clamp(0.0, 16.0);
         if rate < 1e-9 {
@@ -624,11 +621,13 @@ impl MobileEngine {
             } else {
                 o[0] = l * vol;
                 o[1] = r * vol;
+                for k in 2..ch {
+                    o[k] = 0.0;
+                }
             }
         }
         g.level = [pk0.min(1.0), pk1.min(1.0)];
 
-        // Keep window tight around playhead
         let behind = (8.0 * src_rate) as u64;
         let ahead = (WINDOW_SECS * src_rate) as u64;
         let pos_u = g.pos.max(0.0) as u64;
