@@ -355,15 +355,15 @@ impl MobileApp {
             p.circle_filled(led_c, led_r + 4.0, Color32::from_rgba_unmultiplied(0x40, 0x90, 0xff, 40));
         }
         p.circle_filled(led_c, led_r, led_col);
-        let led = ui.interact(
-            Rect::from_center_size(led_c, vec2(led_r * 6.0, led_r * 6.0)),
-            ui.id().with("led"),
-            Sense::click(),
-        );
+        // Large hit target; interact last so it wins over nearby widgets.
+        let led_hit = Rect::from_center_size(led_c, vec2((led_r * 10.0).max(48.0), (led_r * 10.0).max(48.0)));
+        let led = ui.interact(led_hit, ui.id().with("motor_led"), Sense::click());
         if led.clicked() {
-            self.dot_taps.retain(|t| t.elapsed().as_millis() < 2200);
-            self.dot_taps.push(Instant::now());
-            if self.dot_taps.len() >= 5 {
+            let now = Instant::now();
+            self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
+            self.dot_taps.push(now);
+            let n = self.dot_taps.len();
+            if n >= 5 {
                 self.dot_taps.clear();
                 self.motor_on = !self.motor_on;
                 self.eng.set_tape_stop(self.motor_on);
@@ -372,12 +372,21 @@ impl MobileApp {
                 } else {
                     "MOTOR OFF".into()
                 };
+            } else {
+                self.msg = format!("MOTOR? {n}/5");
             }
-        }
-        if self.dot_taps.len() == 1 && self.dot_taps[0].elapsed().as_millis() > 350 {
-            self.dot_taps.clear();
-            let m = self.eng.cycle_wheel();
-            self.msg = format!("WHEEL: {:?}", m);
+        } else if !self.dot_taps.is_empty() {
+            // Single tap → cycle wheel only after a short idle (not on every intermediate tap).
+            let oldest = self.dot_taps[0];
+            let newest = *self.dot_taps.last().unwrap();
+            if self.dot_taps.len() == 1 && newest.elapsed().as_millis() > 450 {
+                self.dot_taps.clear();
+                let m = self.eng.cycle_wheel();
+                self.msg = format!("WHEEL: {:?}", m);
+            } else if newest.elapsed().as_millis() > 3000 {
+                self.dot_taps.clear();
+            }
+            let _ = oldest;
         }
 
         // speed readout

@@ -1,5 +1,6 @@
 //! Shared library: desktop helper + Android cdylib entry for cargo-apk.
 mod audio;
+mod fonts;
 mod ui;
 
 use eframe::egui;
@@ -15,7 +16,13 @@ pub fn run_desktop() -> eframe::Result {
     eframe::run_native(
         "TP-7 Mobile",
         opts,
-        Box::new(|cc| Ok(Box::new(ui::MobileApp::new(cc)))),
+        Box::new(|cc| {
+            fonts::install(&cc.egui_ctx);
+            {
+            fonts::install(&cc.egui_ctx);
+            Ok(Box::new(ui::MobileApp::new(cc)))
+        }
+        }),
     )
 }
 
@@ -49,7 +56,13 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         options,
         Box::new(|cc| {
             log::info!("tp7 CreationContext ok");
+            {
+            fonts::install(&cc.egui_ctx);
+            {
+            fonts::install(&cc.egui_ctx);
             Ok(Box::new(ui::MobileApp::new(cc)))
+        }
+        }
         }),
     ) {
         Ok(()) => log::info!("tp7 run_native returned Ok"),

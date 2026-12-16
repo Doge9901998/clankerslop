@@ -804,18 +804,29 @@ impl App {
         painter.circle_filled(dot_c, dr + 0.3 * cq, th.dr);
         painter.circle_filled(dot_c, dr, d2c);
         painter.circle_filled(dot_c - vec2(dr * 0.2, dr * 0.25), dr * 0.7, if self.p.wm == WheelMode::Speed { d1c.gamma_multiply(1.3) } else { d1c });
-        let r = ui.interact(Rect::from_center_size(dot_c, vec2(dr * 4.0, dr * 4.0)), ui.id().with("dot"), Sense::click());
+        // Generous hit target so 5-tap is easy on trackpads / touch.
+        let r = ui.interact(Rect::from_center_size(dot_c, vec2((dr * 8.0).max(36.0), (dr * 8.0).max(36.0))), ui.id().with("motor_dot"), Sense::click());
         if r.clicked() {
-            self.dot_taps.retain(|t| t.elapsed().as_millis() < 2000);
-            self.dot_taps.push(Instant::now());
-            if self.dot_taps.len() >= 5 {
+            let now = Instant::now();
+            self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
+            self.dot_taps.push(now);
+            let n = self.dot_taps.len();
+            if n >= 5 {
                 self.dot_taps.clear();
                 self.p.toggle_motor_feature();
                 self.st.tape_stop = self.p.tape_stop;
                 self.mark();
                 self.msg = if self.p.tape_stop { "MOTOR ON (tape stop)".into() } else { "MOTOR OFF".into() };
             } else {
-                self.p.cycle_wheel_mode();
+                self.msg = format!("MOTOR? {n}/5");
+            }
+        } else if self.dot_taps.len() == 1 && self.dot_taps[0].elapsed().as_millis() > 450 {
+            // Idle single tap → cycle wheel mode (deferred so it does not break 5-tap).
+            self.dot_taps.clear();
+            self.p.cycle_wheel_mode();
+        } else if !self.dot_taps.is_empty() {
+            if self.dot_taps.last().map(|t| t.elapsed().as_millis() > 3000).unwrap_or(false) {
+                self.dot_taps.clear();
             }
         }
         // ---- volume cap (+ / -) ----
