@@ -85,6 +85,8 @@ pub struct Player {
     pub loop_a: f64,
     pub loop_b: f64,
     pub tape_stop: bool,
+    /// Lever/scratch temporarily forced transport while paused.
+    shuttle_from_pause: bool,
     pub want_load: Option<usize>,
     pub autoplay_on_load: bool,
     pub resume_at: f64,
@@ -124,6 +126,7 @@ impl Player {
             loop_a: 0.0,
             loop_b: 0.0,
             tape_stop: false,
+            shuttle_from_pause: false,
             want_load: None,
             autoplay_on_load: true,
             resume_at: 0.0,
@@ -318,6 +321,7 @@ impl Player {
     }
     pub fn pause(&mut self) {
         self.motor = None;
+        self.shuttle_from_pause = false;
         let mut e = self.e();
         e.on = false;
         e.mm = 1.0;
@@ -646,6 +650,9 @@ impl Player {
         }
         if self.scr {
             self.scr_a += d;
+            // 200° of wheel = 1s of audio (see dsp::scratch_follows_the_platter).
+            let t = self.time() + d / 200.0;
+            self.seek(t);
         } else if self.wm == WheelMode::Speed {
             self.platter_deg += d;
             self.acc = (self.acc * 2f64.powf(d / 360.0)).clamp(SMIN, SMAX);
@@ -738,10 +745,21 @@ impl Player {
             }
         }
         if self.has_audio {
+            let shuttle = self.scr || self.lever.abs() > 0.06;
+            if shuttle {
+                if !self.e().on {
+                    self.shuttle_from_pause = true;
+                }
+                self.e().on = true;
+            } else if self.shuttle_from_pause {
+                self.e().on = false;
+                self.shuttle_from_pause = false;
+            }
             if self.scr {
+                // Hold playhead; absolute position is set in wheel_move (200° = 1s).
                 let mut e = self.e();
                 e.scratching = true;
-                e.ov = Some(self.wheel_v * 0.5);
+                e.ov = Some(0.0);
             }
             if self.lever.abs() > 0.06 {
                 let lp = self.lever;
