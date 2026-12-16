@@ -1,0 +1,28 @@
+name: Restore mobile UI
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-native-port]
+    paths:
+      - '.github/workflows/restore-mobile-ui.yml'
+      - 'scripts/restore_mobile_ui.py'
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: rust-native-port
+          fetch-depth: 0
+      - run: python3 scripts/restore_mobile_ui.py
+      - name: Commit
+        run: |
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add rust/tp7-mobile-app/src/ui.rs
+          if git diff --staged --quiet; then echo No changes; else
+            git commit -m "restore mobile ui: MOTOR wind, LOOP/CUE, low-RAM pause"
+            git push origin HEAD:rust-native-port
+          fi
