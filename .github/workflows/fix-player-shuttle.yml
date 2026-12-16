@@ -33,12 +33,12 @@ jobs:
         run: cargo test -p tp7-core --test dsp --release
 
       - name: Cleanup one-shot workflow
-        run: rm -f .github/workflows/fix-player-shuttle.yml
+        run: rm -f .github/workflows/fix-player-shuttle.yml scripts/fix_player_shuttle.py
 
       - name: Commit
         run: |
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git add -A
-          git commit -m "fix(core): lever/scratch while paused (dsp tests)"
+          git commit -m "fix(core): lever/scratch while paused + scratch 200deg=1s"
           git push origin HEAD:rust-native-port

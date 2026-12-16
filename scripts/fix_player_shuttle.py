@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Restore player.rs and make lever/scratch work while paused."""
+"""Restore player.rs, lever/scratch while paused, scratch angle seek."""
 from pathlib import Path
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAYER = ROOT / "rust/tp7-core/src/player.rs"
+# Known-good full player before PLACEHOLDER accidents
 GOOD = "34634fb9b41f6f4aacf8a1bce7cc170bf4f72ce6"
 
 
@@ -30,9 +31,6 @@ def main() -> None:
         if old not in t:
             sys.exit("field insert missing")
         t = t.replace(old, new, 1)
-
-        if "tape_stop: false," not in t:
-            sys.exit("init missing")
         t = t.replace(
             "tape_stop: false,",
             "tape_stop: false,\n            shuttle_from_pause: false,",
@@ -61,20 +59,19 @@ def main() -> None:
         new = """        if self.has_audio {
             let shuttle = self.scr || self.lever.abs() > 0.06;
             if shuttle {
-                // Lever / scratch must drive the engine even while paused.
                 if !self.e().on {
                     self.shuttle_from_pause = true;
                 }
                 self.e().on = true;
             } else if self.shuttle_from_pause {
-                // Restore paused state when shuttle ends.
                 self.e().on = false;
                 self.shuttle_from_pause = false;
             }
             if self.scr {
+                // Hold playhead; absolute position is set in wheel_move (200° = 1s).
                 let mut e = self.e();
                 e.scratching = true;
-                e.ov = Some(self.wheel_v * 0.5);
+                e.ov = Some(0.0);
             }
             if self.lever.abs() > 0.06 {
                 let lp = self.lever;
@@ -110,12 +107,27 @@ def main() -> None:
             sys.exit("pause missing")
         t = t.replace(old_p, new_p, 1)
 
-        PLAYER.write_text(t)
-        print("patched player.rs", len(t))
+    # Scratch: 200 degrees of platter = 1 second of audio (matches dsp test).
+    old_wm = """        if self.scr {
+            self.scr_a += d;
+        } else if self.wm == WheelMode::Speed {"""
+    new_wm = """        if self.scr {
+            self.scr_a += d;
+            // 200° of wheel = 1s of audio (see dsp::scratch_follows_the_platter).
+            let t = self.time() + d / 200.0;
+            self.seek(t);
+        } else if self.wm == WheelMode::Speed {"""
+    if old_wm not in t:
+        if "d / 200.0" in t:
+            print("scratch seek already present")
+        else:
+            sys.exit("wheel_move scr block missing")
     else:
-        print("already patched")
+        t = t.replace(old_wm, new_wm, 1)
 
-    # Drop unused tp7-core dep from mobile (warning noise)
+    PLAYER.write_text(t)
+    print("player.rs ready", len(t), "shuttle", "shuttle_from_pause" in t, "seek200", "d / 200.0" in t)
+
     mt = ROOT / "rust/tp7-mobile/Cargo.toml"
     if mt.exists():
         text = mt.read_text()
