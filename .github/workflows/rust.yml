@@ -43,10 +43,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
-      - name: Build desktop + mobile-app
+      - name: Build desktop + mobile-app (version stamped)
         working-directory: rust
         shell: bash
+        env:
+          TP7_TAG: rs-${{ github.run_number }}
+          TP7_BUILT: ${{ github.event.head_commit.timestamp || github.event.repository.updated_at }}
         run: |
+          # Prefer ISO-ish UTC stamp for string compare in the updater
+          export TP7_BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "TP7_TAG=$TP7_TAG TP7_BUILT=$TP7_BUILT"
           cargo build --release -p tp7
           cargo build --release -p tp7-mobile-app
           cp target/release/tp7.exe ../tp7-rs-windows.exe
@@ -68,9 +74,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
-      - name: Build desktop + mobile-app
+      - name: Build desktop + mobile-app (version stamped)
         working-directory: rust
+        env:
+          TP7_TAG: rs-${{ github.run_number }}
+          TP7_BUILT: ${{ github.event.head_commit.timestamp || github.event.repository.updated_at }}
         run: |
+          export TP7_BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "TP7_TAG=$TP7_TAG TP7_BUILT=$TP7_BUILT"
           cargo build --release -p tp7
           cargo build --release -p tp7-mobile-app
           cp target/release/tp7 ../tp7-rs-linux
@@ -84,14 +95,19 @@ jobs:
 
   release:
     needs: [windows, linux]
-    if: github.ref == 'refs/heads/main'
+    # Publish prerelease builds from main and the rust port branch so auto-update can find them
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-native-port'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with: { path: out, merge-multiple: true }
-      - name: Publish
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "rs-${{ github.run_number }}" out/* --repo "${{ github.repository }}" --prerelease \
-            --title "TP-7 (Rust) rs-${{ github.run_number }}" --notes "Rust rewrite."
+          TAG="rs-${{ github.run_number }}"
+          # Replace existing tag/release if this run number was already published
+          gh release delete "$TAG" --repo "${{ github.repository }}" --yes 2>/dev/null || true
+          gh release create "$TAG" out/* --repo "${{ github.repository }}" --prerelease \
+            --title "TP-7 (Rust) $TAG" \
+            --notes "Rust rewrite auto-update build ($TAG). Assets: Windows + Linux."
