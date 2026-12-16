@@ -805,8 +805,11 @@ impl App {
         painter.circle_filled(dot_c, dr, d2c);
         painter.circle_filled(dot_c - vec2(dr * 0.2, dr * 0.25), dr * 0.7, if self.p.wm == WheelMode::Speed { d1c.gamma_multiply(1.3) } else { d1c });
         // Generous hit target so 5-tap is easy on trackpads / touch.
-        let r = ui.interact(Rect::from_center_size(dot_c, vec2((dr * 8.0).max(36.0), (dr * 8.0).max(36.0))), ui.id().with("motor_dot"), Sense::click());
-        if r.clicked() {
+        // Read the press straight from the pointer: the wheel's square hit box overlaps this corner and,
+        // being registered later, used to swallow the clicks before the dot ever saw them.
+        let dot_hit = (dr * 4.0).max(18.0);
+        let dot_pressed = ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().map_or(false, |p| (p - dot_c).length() <= dot_hit));
+        if dot_pressed {
             let now = Instant::now();
             self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
             self.dot_taps.push(now);
