@@ -5,5 +5,5 @@ pub mod engine;
 pub mod player;
 pub mod shifter;
 
-pub use engine::{Audio, Engine};
+pub use engine::{Audio, Engine, Pcm};
 pub use player::{LoopMode, Player, Track, WheelMode};

@@ -2,7 +2,8 @@
 use std::sync::{Arc, Mutex};
 
 pub struct Recorder {
-    pub data: Arc<Mutex<Vec<f32>>>,
+    /// 16-bit, the same as the WAV it becomes (half the memory of f32)
+    pub data: Arc<Mutex<Vec<i16>>>,
     pub level: Arc<Mutex<f32>>,
     pub rate: u32,
     pub paused: Arc<std::sync::atomic::AtomicBool>,
@@ -14,10 +15,13 @@ impl Recorder {
     pub fn start() -> Result<Recorder, String> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         use cpal::SampleFormat as F;
+        if !crate::platform::mic_allowed() {
+            return Err("allow the microphone, then press REC again".into());
+        }
         let dev = cpal::default_host().default_input_device().ok_or("no microphone found")?;
         let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
         let ch = cfg.channels() as usize;
-        let data = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let data = Arc::new(Mutex::new(Vec::<i16>::new()));
         let level = Arc::new(Mutex::new(0f32));
         let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let conf: cpal::StreamConfig = cfg.config();
@@ -32,7 +36,7 @@ impl Recorder {
                         for f in inb.chunks(ch) {
                             let s: f32 = f.iter().map(|x| $conv(*x)).sum::<f32>() / ch as f32;
                             pk = pk.max(s.abs());
-                            v.push(s);
+                            v.push((s.clamp(-1.0, 1.0) * 32767.0) as i16);
                         }
                         if let Ok(mut lv) = l.lock() {
                             *lv = pk;
@@ -75,7 +79,7 @@ impl Recorder {
     }
 }
 
-pub fn write_wav(path: &std::path::Path, s: &[f32], rate: u32) -> std::io::Result<()> {
+pub fn write_wav(path: &std::path::Path, s: &[i16], rate: u32) -> std::io::Result<()> {
     use std::io::Write;
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     let bytes = (s.len() * 2) as u32;
@@ -92,7 +96,7 @@ pub fn write_wav(path: &std::path::Path, s: &[f32], rate: u32) -> std::io::Resul
     f.write_all(b"data")?;
     f.write_all(&bytes.to_le_bytes())?;
     for v in s {
-        f.write_all(&((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())?;
+        f.write_all(&v.to_le_bytes())?;
     }
     f.flush()
 }

@@ -7,11 +7,33 @@ pub const SMIN: f64 = 0.001;
 pub const SMAX: f64 = 1.0e4;
 pub const PMAX: f64 = 240.0;
 
+/// Sample storage: in RAM, or owned by something else (the phone build maps a file from disk,
+/// so the OS can drop the pages instead of killing the app).
+pub enum Pcm {
+    Ram(Vec<i16>),
+    Shared(Box<dyn AsRef<[i16]> + std::marker::Send + Sync>),
+}
+impl std::ops::Deref for Pcm {
+    type Target = [i16];
+    #[inline]
+    fn deref(&self) -> &[i16] {
+        match self {
+            Pcm::Ram(v) => v,
+            Pcm::Shared(s) => (**s).as_ref(),
+        }
+    }
+}
+impl From<Vec<i16>> for Pcm {
+    fn from(v: Vec<i16>) -> Self {
+        Pcm::Ram(v)
+    }
+}
+
 /// Decoded audio, interleaved 16-bit (half the memory of f32; plenty for playback).
 pub struct Audio {
     pub channels: usize,
     pub rate: u32,
-    pub data: Vec<i16>,
+    pub data: Pcm,
 }
 
 impl Audio {
@@ -22,7 +44,8 @@ impl Audio {
             data: s
                 .iter()
                 .map(|v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16)
-                .collect(),
+                .collect::<Vec<i16>>()
+                .into(),
         }
     }
     pub fn frames(&self) -> usize {

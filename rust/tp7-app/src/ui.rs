@@ -1,5 +1,5 @@
 //! The TP-7 window: device (OLED, meters, wheel, lever, keys, knob) and the panel below it.
-use crate::{audio, lyric, rec, store, update};
+use crate::{audio, lyric, platform, rec, store, update};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, CornerRadius, Sense, Shape, Stroke, Ui};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -18,9 +18,23 @@ enum Hold {
     Held,
 }
 
+#[derive(Clone, Copy)]
+pub struct Config {
+    /// phones: play from a disk-mapped cache, pause the audio device when idle, redraw less often
+    pub low_memory: bool,
+}
+
+/// decoded audio kept on disk in low-memory mode
+const CACHE_MAX: u64 = 600 << 20;
+
 pub struct App {
     p: Player,
-    _out: audio::Out,
+    out: audio::Out,
+    cfg: Config,
+    idle_since: Option<Instant>,
+    focused: bool,
+    dtx: Sender<String>,
+    drx: Receiver<String>,
     st: store::Settings,
     dirty: bool,
     last_save: Instant,
@@ -69,15 +83,40 @@ pub struct App {
     msg: String,
 }
 
-fn spawn_load(tx: Sender<Loaded>, ctx: egui::Context, i: usize, src: String) {
+fn cache_dir() -> std::path::PathBuf {
+    store::dir().join("pcm-cache")
+}
+
+/// Fetch a link. In low-memory mode it goes to disk, never through one big buffer.
+fn load_url(src: &str, low_memory: bool) -> Result<Audio, String> {
+    let resp = ureq::get(src).timeout(Duration::from_secs(120)).call().map_err(|e| format!("download failed: {e}"))?;
+    let ext = src.split(['?', '#']).next().unwrap_or("").rsplit('.').next().map(|s| s.to_ascii_lowercase());
+    let ext = ext.filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    let mut r = resp.into_reader();
+    if !low_memory {
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut r, &mut b).map_err(|e| e.to_string())?;
+        return tp7_decode::decode_bytes(b, ext.as_deref());
+    }
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!("download-{stamp}.{}", ext.as_deref().unwrap_or("bin")));
+    let out = std::fs::File::create(&tmp)
+        .and_then(|mut f| std::io::copy(&mut r, &mut f))
+        .map_err(|e| format!("download failed: {e}"))
+        .and_then(|_| tp7_decode::decode_file_mapped(&tmp.to_string_lossy(), &dir, CACHE_MAX));
+    let _ = std::fs::remove_file(&tmp);
+    out
+}
+
+fn spawn_load(tx: Sender<Loaded>, ctx: egui::Context, i: usize, src: String, low_memory: bool) {
     std::thread::spawn(move || {
         let r = std::panic::catch_unwind(|| {
             if src.starts_with("http://") || src.starts_with("https://") {
-                let resp = ureq::get(&src).timeout(Duration::from_secs(120)).call().map_err(|e| format!("download failed: {e}"))?;
-                let mut b = Vec::new();
-                std::io::Read::read_to_end(&mut resp.into_reader(), &mut b).map_err(|e| e.to_string())?;
-                let ext = src.split(['?', '#']).next().unwrap_or("").rsplit('.').next().map(|s| s.to_ascii_lowercase());
-                tp7_decode::decode_bytes(b, ext.as_deref())
+                load_url(&src, low_memory)
+            } else if low_memory {
+                tp7_decode::decode_file_mapped(&src, &cache_dir(), CACHE_MAX)
             } else {
                 tp7_decode::decode_file(&src)
             }
@@ -89,7 +128,7 @@ fn spawn_load(tx: Sender<Loaded>, ctx: egui::Context, i: usize, src: String) {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, cfg: Config) -> Self {
         let st = store::load();
         let mut out = audio::open();
         let mut p = Player::new(out.rate);
@@ -115,11 +154,17 @@ impl App {
         let (ltx, lrx) = channel();
         let (ftx, frx) = channel();
         let (utx, urx) = channel();
+        let (dtx, drx) = channel();
         let mut app = App {
+            cfg,
+            idle_since: None,
+            focused: true,
+            dtx,
+            drx,
             reel: st.reel.clone(),
             st,
             p,
-            _out: out,
+            out,
             dirty: false,
             last_save: Instant::now(),
             ltx,
@@ -165,20 +210,49 @@ impl App {
             app.p.load(i, false);
         }
         if update::enabled() && app.st.auto_update {
-            app.start_check();
+            app.start_check(&cc.egui_ctx);
         }
         app.apply_theme(&cc.egui_ctx);
         app
     }
 
-    fn start_check(&self) {
+    fn start_check(&self, ctx: &egui::Context) {
         let tx = self.utx.clone();
+        let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(update::check());
+            ctx.request_repaint();
+        });
+    }
+
+    /// Downloads off the UI thread (it used to freeze the window until the download finished).
+    fn fetch_update(&mut self, f: update::Found, ctx: &egui::Context) {
+        if platform::ANDROID {
+            // the browser downloads the APK and Android's installer takes it from there
+            platform::open_url(&f.url);
+            self.msg = format!("Downloading {} in your browser. Open the file to install.", f.tag);
+            return;
+        }
+        self.msg = format!("Downloading update {}…", f.tag);
+        self.st.last_offered_update = f.tag.clone();
+        self.mark();
+        let tx = self.dtx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let m = match update::download_and_open(&f) {
+                Ok(p) => format!("Update {} saved, confirm install/replace: {}", f.tag, p.display()),
+                Err(e) => {
+                    platform::open_url(&f.url);
+                    format!("Update download failed ({e}), opened the download page.")
+                }
+            };
+            let _ = tx.send(m);
+            ctx.request_repaint();
         });
     }
     fn apply_theme(&self, ctx: &egui::Context) {
-        ctx.set_visuals(if self.st.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+        // set_theme, not set_visuals: otherwise the system theme overrides the PAGE choice
+        ctx.set_theme(if self.st.dark { egui::Theme::Dark } else { egui::Theme::Light });
     }
     fn mark(&mut self) {
         self.dirty = true;
@@ -215,6 +289,30 @@ impl App {
     fn sync_tracks(&mut self) {
         self.st.tracks = self.p.tracks.iter().map(|t| store::TrackS { title: t.title.clone(), src: t.src.clone() }).collect();
         self.mark();
+    }
+
+    fn remove_track(&mut self, i: usize) {
+        let Some(src) = self.p.tracks.get(i).map(|t| t.src.clone()) else { return };
+        self.p.remove(i);
+        self.sync_tracks();
+        // files the phone picker copied into the app go away with their last playlist entry
+        let ours = platform::library_dir().map_or(false, |d| std::path::Path::new(&src).starts_with(d));
+        if ours && !self.p.tracks.iter().any(|t| t.src == src) {
+            let _ = std::fs::remove_file(&src);
+            self.st.cues.remove(&src);
+        }
+    }
+    fn apply_key(&mut self, v: &str) {
+        let v = v.trim().to_string();
+        self.key_box = None;
+        if v.is_empty() {
+            self.lyric_off();
+        } else {
+            self.st.np_key = v;
+            self.np_last.0.clear();
+            self.msg = "Lyric link key saved — press Play to update the server.".into();
+            self.mark();
+        }
     }
 
     // ----- press helpers -----
@@ -467,7 +565,7 @@ impl eframe::App for App {
         if let Some(i) = self.p.want_load.take() {
             let src = self.p.tracks.get(i).map(|t| t.src.clone()).unwrap_or_default();
             self.p.cues = self.st.cues.get(&src).cloned().unwrap_or_default();
-            spawn_load(self.ltx.clone(), ctx.clone(), i, src);
+            spawn_load(self.ltx.clone(), ctx.clone(), i, src, self.cfg.low_memory);
         }
         while let Ok((i, r)) = self.lrx.try_recv() {
             match r {
@@ -482,6 +580,20 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.add_paths(dropped);
         }
+        for r in platform::poll() {
+            match r {
+                platform::Reply::Files(f) => self.add_paths(f),
+                platform::Reply::Url(u) => {
+                    self.url = u;
+                    self.add_url();
+                }
+                platform::Reply::Key(k) => self.apply_key(&k),
+                platform::Reply::Error(e) => self.msg = e,
+            }
+        }
+        while let Ok(m) = self.drx.try_recv() {
+            self.msg = m;
+        }
         while let Ok(r) = self.urx.try_recv() {
             match r {
                 Ok(f) => {
@@ -494,25 +606,9 @@ impl eframe::App for App {
                             },
                         };
                     }
-                    if self.st.auto_update {
-                        if let Some(ref found) = f {
-                            if found.tag != self.st.last_offered_update {
-                                self.msg = format!("Downloading update {}…", found.tag);
-                                match update::download_and_open(found) {
-                                    Ok(p) => {
-                                        self.st.last_offered_update = found.tag.clone();
-                                        self.mark();
-                                        self.msg = format!(
-                                            "Update {} saved — confirm install/replace: {}",
-                                            found.tag,
-                                            p.display()
-                                        );
-                                    }
-                                    Err(e) => {
-                                        self.msg = format!("Update download failed: {e}");
-                                    }
-                                }
-                            }
+                    if self.st.auto_update && !platform::ANDROID {
+                        if let Some(found) = f.clone().filter(|f| f.tag != self.st.last_offered_update) {
+                            self.fetch_update(found, ctx);
                         }
                     }
                     self.found = f;
@@ -527,8 +623,9 @@ impl eframe::App for App {
         }
         self.keys(ctx);
         self.p.tick(dt);
-        // cues persist per track
-        if let Some(c) = self.p.cur.and_then(|c| self.p.tracks.get(c)) {
+        // cues persist per track. Not while a load is pending: auto-advance has already cleared the
+        // cues for the new track, and saving that would erase the ones stored for it.
+        if let Some(c) = self.p.cur.filter(|_| self.p.want_load.is_none()).and_then(|c| self.p.tracks.get(c)) {
             let src = c.src.clone();
             if self.st.cues.get(&src).cloned().unwrap_or_default() != self.p.cues {
                 if self.p.cues.is_empty() {
@@ -577,8 +674,7 @@ impl eframe::App for App {
                 });
             });
         });
-        let busy = self.p.playing() || self.wheel_on || self.lever_on || self.rec.is_some() || self.lvl > 0.01 || self.p.flash.is_some();
-        ctx.request_repaint_after(Duration::from_millis(if busy { 16 } else { 80 }));
+        self.pace(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -590,6 +686,39 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Audio device and redraw scheduling.
+    fn pace(&mut self, ctx: &egui::Context) {
+        let (focused, touching) = ctx.input(|i| (i.focused, i.pointer.any_down()));
+        if self.focused && !focused && self.dirty {
+            self.save_now(); // a phone may kill a backgrounded app without calling on_exit
+        }
+        self.focused = focused;
+        let playing = self.p.playing();
+        let sounding = playing || self.wheel_on || self.lever_on;
+        if sounding {
+            self.idle_since = None;
+            self.out.set_active(true);
+        } else if self.cfg.low_memory {
+            let t = *self.idle_since.get_or_insert_with(Instant::now);
+            if !focused || t.elapsed() > Duration::from_secs(2) {
+                self.out.set_active(false);
+            }
+        }
+        self.out.revive(&self.p.eng);
+        let interacting = touching || self.wheel_on || self.lever_on;
+        let animating = sounding || self.rec.is_some() || self.lvl > 0.01 || self.p.flash.is_some();
+        let ms = if interacting {
+            16
+        } else if animating {
+            if self.cfg.low_memory { 33 } else { 16 }
+        } else if self.armed || !self.dot_taps.is_empty() {
+            100
+        } else {
+            500
+        };
+        ctx.request_repaint_after(Duration::from_millis(ms));
+    }
+
     fn save_now(&mut self) {
         self.st.volume = self.p.volume();
         self.st.lm = match self.p.lm {
@@ -861,7 +990,7 @@ impl App {
             if let Some(pp) = inp.interact_pos() {
                 let v = pp - wc;
                 let a = (v.y as f64).atan2(v.x as f64).to_degrees();
-                if inp.primary_pressed() && v.length() <= wr && wresp.hovered() && !self.wheel_on {
+                if !self.wheel_on && wresp.is_pointer_button_down_on() && inp.press_origin().map_or(false, |o| (o - wc).length() <= wr) {
                     self.wheel_on = true;
                     self.wheel_moved = false;
                     self.wheel_hub = v.length() <= dia * 0.131;
@@ -913,10 +1042,11 @@ impl App {
                 self.p.wheel_up();
                 self.wheel_on = false;
             }
-            if wresp.hovered() {
+            if wresp.hovered() && inp.hover_pos().map_or(false, |p| (p - wc).length() <= wr) {
                 let sc = ctx.input(|i| i.smooth_scroll_delta.y) as f64;
                 if sc != 0.0 {
                     self.p.wheel_scroll(-sc);
+                    ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
                 }
             }
         }
@@ -1017,9 +1147,9 @@ impl App {
         if kresp.hovered() {
             let sc = ctx.input(|i| i.smooth_scroll_delta.y);
             if sc != 0.0 {
-                let v = self.p.volume() - sc / 1500.0 * -1.0;
-                self.p.set_volume(v);
+                self.p.set_volume(self.p.volume() + sc / 1500.0);
                 self.mark();
+                ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
         {
@@ -1171,9 +1301,19 @@ impl App {
             // link + LOAD
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let te = ui.add_sized([pw - 8.0 - 70.0, 36.0], egui::TextEdit::singleline(&mut self.url).hint_text("Audio URL (mp3, wav, CDN…)").margin(vec2(12.0, 8.0)));
-                if self.pbtn(ui, 70.0, "LOAD", false).clicked() || (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                    self.add_url();
+                let size = [pw - 8.0 - 70.0, 36.0];
+                if platform::ANDROID {
+                    // the soft keyboard cannot type into a native-activity surface, so use a system dialog
+                    let t = egui::RichText::new("Audio URL (mp3, wav, CDN…)").size(12.0).weak();
+                    let tapped = ui.add_sized(size, egui::Button::new(t)).clicked();
+                    if self.pbtn(ui, 70.0, "LOAD", false).clicked() || tapped {
+                        platform::prompt("url", "Audio URL", &self.url);
+                    }
+                } else {
+                    let te = ui.add_sized(size, egui::TextEdit::singleline(&mut self.url).hint_text("Audio URL (mp3, wav, CDN…)").margin(vec2(12.0, 8.0)));
+                    if self.pbtn(ui, 70.0, "LOAD", false).clicked() || (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        self.add_url();
+                    }
                 }
             });
             ui.add_space(2.0);
@@ -1181,14 +1321,7 @@ impl App {
             let rl = format!("REEL: {}", self.reel.to_uppercase());
             let r = self.prow(ui, pw, &[("+ FILES", false, 1.0), (lm.label(), lm != LoopMode::Off, 1.0), (&rl, self.reel != "both", 1.0)]);
             if r[0].clicked() {
-                let tx = self.ftx.clone();
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("audio", &["mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "mp4", "mka", "webm", "oga"]).add_filter("all files", &["*"]).pick_files() {
-                        let _ = tx.send(f);
-                        ctx.request_repaint();
-                    }
-                });
+                platform::pick_files(self.ftx.clone(), ui.ctx().clone());
             }
             if r[1].clicked() {
                 self.p.cycle_loop();
@@ -1216,7 +1349,7 @@ impl App {
                 if r[0].clicked() {
                     self.st.auto_update = !on;
                     if !on {
-                        self.start_check();
+                        self.start_check(ui.ctx());
                     } else {
                         self.found = None;
                     }
@@ -1225,22 +1358,11 @@ impl App {
                 if r[1].clicked() {
                     self.manual_check = true;
                     self.msg = "Checking for updates…".into();
-                    self.start_check();
+                    self.start_check(ui.ctx());
                 }
                 if r.len() > 2 && r[2].clicked() {
                     if let Some(f) = found {
-                        self.msg = format!("Downloading update {}…", f.tag);
-                        match update::download_and_open(&f) {
-                            Ok(p) => {
-                                self.st.last_offered_update = f.tag.clone();
-                                self.mark();
-                                self.msg = format!("Update {} ready: {}", f.tag, p.display());
-                            }
-                            Err(e) => {
-                                update::open_url(&f.url);
-                                self.msg = format!("Opened download page ({e})");
-                            }
-                        }
+                        self.fetch_update(f, ui.ctx());
                     }
                 }
             }
@@ -1253,24 +1375,25 @@ impl App {
                 if self.pbtn(ui, bw, if on { "LYRIC LINK: ON" } else { "LYRIC LINK: OFF" }, on).clicked() {
                     clicked = true;
                 }
+                let mut entered = None;
                 if let Some(k) = &mut self.key_box {
-                    let te = ui.add_sized([bw * 2.0, 36.0], egui::TextEdit::singleline(k).password(true).hint_text("Lyric key, then Enter").margin(vec2(10.0, 8.0)));
-                    if self.key_need_focus {
-                        te.request_focus();
-                        self.key_need_focus = false;
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        let v = k.trim().to_string();
-                        self.key_box = None;
-                        if v.is_empty() {
-                            self.lyric_off();
-                        } else {
-                            self.st.np_key = v;
-                            self.np_last.0.clear();
-                            self.msg = "Lyric link key saved — press Play to update the server.".into();
-                            self.mark();
+                    if platform::ANDROID {
+                        if self.pbtn(ui, bw * 2.0, "TAP TO ENTER LYRIC KEY", false).clicked() {
+                            platform::prompt("key", "Lyric key (empty turns the link off)", "");
+                        }
+                    } else {
+                        let te = ui.add_sized([bw * 2.0, 36.0], egui::TextEdit::singleline(k).password(true).hint_text("Lyric key, then Enter").margin(vec2(10.0, 8.0)));
+                        if self.key_need_focus {
+                            te.request_focus();
+                            self.key_need_focus = false;
+                        }
+                        if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            entered = Some(k.clone());
                         }
                     }
+                }
+                if let Some(v) = entered {
+                    self.apply_key(&v);
                 }
             });
             if clicked {
@@ -1293,6 +1416,9 @@ impl App {
             let cur = self.p.cur;
             for (i, t) in self.p.tracks.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(pw, 34.0), Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
                 if cur == Some(i) {
                     ui.painter().rect_filled(rect, CornerRadius::same(8), if self.st.dark { Color32::from_white_alpha(0x22) } else { Color32::from_black_alpha(0x22) });
                 }
@@ -1306,8 +1432,7 @@ impl App {
                 }
             }
             if let Some(i) = remove {
-                self.p.remove(i);
-                self.sync_tracks();
+                self.remove_track(i);
             } else if let Some(i) = load {
                 self.p.load(i, true);
             }
@@ -1327,26 +1452,64 @@ fn lerp_stops(stops: &[(f32, Color32)], t: f32) -> Color32 {
     }
     stops.last().map(|s| s.1).unwrap_or(Color32::BLACK)
 }
-/// rounded rectangle (or circle) filled with a linear gradient, drawn as 1 px strips
+/// Rounded rectangle (or circle) filled with a linear gradient, as one anti-aliased mesh.
 fn grad_rr(p: &egui::Painter, r: Rect, rad: f32, stops: &[(f32, Color32)], horizontal: bool) {
     let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
-    let (len, cross) = if horizontal { (r.width(), r.height()) } else { (r.height(), r.width()) };
-    let n = len.ceil().max(1.0) as i32;
-    for i in 0..n {
-        let a = i as f32;
-        let b = (a + 1.0).min(len);
-        let mid = (a + b) / 2.0;
-        let d = mid.min(len - mid);
-        let inset = if d < rad { rad - (rad * rad - (rad - d) * (rad - d)).max(0.0).sqrt() } else { 0.0 };
-        let col = lerp_stops(stops, mid / len);
-        let rect = if horizontal {
-            Rect::from_min_max(pos2(r.min.x + a, r.min.y + inset), pos2(r.min.x + b + 0.5, r.max.y - inset))
-        } else {
-            Rect::from_min_max(pos2(r.min.x + inset, r.min.y + a), pos2(r.max.x - inset, r.min.y + b + 0.5))
-        };
-        let _ = cross;
-        p.rect_filled(rect, CornerRadius::ZERO, col);
+    // work in (u across, v along the gradient) and swap at the end for horizontal ones
+    let (w, len) = if horizontal { (r.height(), r.width()) } else { (r.width(), r.height()) };
+    if w <= 0.0 || len <= 0.0 {
+        return;
     }
+    let arc = ((rad.sqrt() * 2.0).ceil() as i32).clamp(2, 24);
+    let mut vs: Vec<f32> = stops.iter().map(|s| s.0 * len).collect();
+    for i in 0..=arc {
+        let v = rad * (1.0 - (std::f32::consts::FRAC_PI_2 * i as f32 / arc as f32).cos());
+        vs.push(v);
+        vs.push(len - v);
+    }
+    vs.extend([0.0, len]);
+    vs.retain(|v| (0.0..=len).contains(v));
+    vs.sort_by(|a, b| a.total_cmp(b));
+    vs.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+    let at = |u: f32, v: f32| if horizontal { pos2(r.min.x + v, r.min.y + u) } else { pos2(r.min.x + u, r.min.y + v) };
+    let inset = |v: f32| {
+        let d = v.min(len - v);
+        if d < rad { rad - (rad * rad - (rad - d) * (rad - d)).max(0.0).sqrt() } else { 0.0 }
+    };
+    // outline, clockwise in (u, v): down the right side, back up the left
+    let mut ring: Vec<(f32, f32)> = vs.iter().map(|&v| (w - inset(v), v)).collect();
+    ring.extend(vs.iter().rev().map(|&v| (inset(v), v)));
+    let mut m = egui::Mesh::default();
+    for &v in &vs {
+        let c = lerp_stops(stops, v / len);
+        m.colored_vertex(at(inset(v), v), c);
+        m.colored_vertex(at(w - inset(v), v), c);
+    }
+    for i in 0..(vs.len() as u32 - 1) {
+        let k = i * 2;
+        m.add_triangle(k, k + 1, k + 2);
+        m.add_triangle(k + 1, k + 3, k + 2);
+    }
+    // feather: a 1 px fringe fading to transparent
+    let base = m.vertices.len() as u32;
+    let n = ring.len();
+    let feather = 1.0 / p.ctx().pixels_per_point();
+    for i in 0..n {
+        let (u, v) = ring[i];
+        let (pu, pv) = ring[(i + n - 1) % n];
+        let (nu, nv) = ring[(i + 1) % n];
+        let t = vec2(nu - pu, nv - pv).normalized();
+        let out = vec2(t.y, -t.x) * feather;
+        let c = lerp_stops(stops, v / len);
+        m.colored_vertex(at(u, v), c);
+        m.colored_vertex(at(u + out.x, v + out.y), Color32::TRANSPARENT);
+    }
+    for i in 0..n as u32 {
+        let (a, b) = (base + i * 2, base + ((i + 1) % n as u32) * 2);
+        m.add_triangle(a, a + 1, b);
+        m.add_triangle(a + 1, b + 1, b);
+    }
+    p.add(Shape::mesh(m));
 }
 fn rotv(v: egui::Vec2, a: f32) -> egui::Vec2 {
     vec2(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos())

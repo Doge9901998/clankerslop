@@ -33,3 +33,33 @@ fn garbage_is_an_error_not_a_panic() {
     assert!(tp7_decode::decode_bytes(vec![], Some("mp3")).is_err());
     assert!(tp7_decode::decode_bytes(vec![0u8; 5000], Some("opus")).is_err());
 }
+
+#[test]
+fn mapped_decode_matches_ram_decode() {
+    let dir = std::env::temp_dir().join(format!("tp7-map-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("a.wav");
+    let data: Vec<u8> = (0..8000i16).flat_map(|i| (i.wrapping_mul(7)).to_le_bytes()).collect();
+    let mut f = Vec::new();
+    f.extend_from_slice(b"RIFF");
+    f.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    f.extend_from_slice(b"WAVEfmt ");
+    for v in [16u32, 0x0002_0001, 8000, 32000, 0x0010_0004] {
+        f.extend_from_slice(&v.to_le_bytes());
+    }
+    f.extend_from_slice(b"data");
+    f.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    f.extend_from_slice(&data);
+    std::fs::write(&wav, f).unwrap();
+    let path = wav.to_str().unwrap();
+    let ram = tp7_decode::decode_file(path).unwrap();
+    let cache = dir.join("cache");
+    for _ in 0..2 {
+        // second pass is the cache hit
+        let m = tp7_decode::decode_file_mapped(path, &cache, 1 << 20).unwrap();
+        assert_eq!((m.channels, m.rate), (ram.channels, ram.rate));
+        assert_eq!(&m.data[..], &ram.data[..]);
+    }
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}

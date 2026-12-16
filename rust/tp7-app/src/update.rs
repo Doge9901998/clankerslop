@@ -75,6 +75,12 @@ pub fn check() -> Result<Option<Found>, String> {
 }
 
 fn pick_asset(r: &Rel) -> (String, Option<String>) {
+    if cfg!(target_os = "android") {
+        return match r.assets.iter().find(|a| a.name.ends_with(".apk")) {
+            Some(a) => (a.browser_download_url.clone(), Some(a.name.clone())),
+            None => (r.html_url.clone(), None),
+        };
+    }
     #[cfg(windows)]
     let prefer: &[&str] = &[
         "tp7-rs-windows.exe",
@@ -99,20 +105,6 @@ fn pick_asset(r: &Rel) -> (String, Option<String>) {
         return (a.browser_download_url.clone(), Some(a.name.clone()));
     }
     (r.html_url.clone(), None)
-}
-
-pub fn open_url(u: &str) {
-    if !(u.starts_with("https://") || u.starts_with("http://")) {
-        return;
-    }
-    #[cfg(windows)]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", u])
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(u).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(u).spawn();
 }
 
 /// Download the asset into the temp folder and open it (user confirms install/replace).

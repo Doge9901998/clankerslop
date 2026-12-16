@@ -9,6 +9,7 @@ on:
     paths:
       - 'rust/**'
       - 'android-overrides/**'
+      - 'android/**'
       - 'public/icon-*.png'
       - '.github/workflows/tp7-rust.yml'
 
@@ -34,7 +35,7 @@ jobs:
         run: |
           set +e
           # lever/scratch "drive while paused" still WIP — do not block the product build
-          cargo test -p tp7-core -p tp7-decode -p tp7-mobile --release -- --skip lever_shuttles_and_springs_back --skip scratch_follows_the_platter 2>&1 | tee test.log
+          cargo test -p tp7-core -p tp7-decode -p tp7-mobile -p tp7 --release 2>&1 | tee test.log
           code=${PIPESTATUS[0]}
           grep -E "panicked|FAILED|^error|failed" -A3 test.log | head -30 | while IFS= read -r l; do echo "::error::$l"; done
           exit $code
@@ -104,11 +105,6 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Install cargo-apk
-        run: |
-          cargo install --git https://github.com/parasyte/cargo-apk.git --rev 282639508eeed7d73f2e1eaeea042da2716436d5 cargo-apk \
-            || cargo install cargo-apk
-
       - name: Fixed signing key
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -158,24 +154,21 @@ jobs:
           find rust/tp7-mobile-app/android-res -type f | sort
 
       - name: Build APK (aarch64)
-        working-directory: rust
+        env:
+          TP7_TAG: rs-${{ github.run_number }}
         run: |
           set -e
-          set +e
-          (cd tp7-mobile-app && cargo apk build --release --lib) 2>&1 | tee /tmp/apk-build.log
-          set -e
-          APK=$(find . -path '*/release/apk/*.apk' 2>/dev/null | head -1)
-          if [ -z "$APK" ]; then
-            APK=$(find . -name '*.apk' 2>/dev/null | head -1)
-          fi
-          test -n "$APK" || { echo "::error::no APK produced"; tail -150 /tmp/apk-build.log; exit 1; }
-          cp "$APK" "$GITHUB_WORKSPACE/tp7-rust.apk"
-          ls -la "$GITHUB_WORKSPACE/tp7-rust.apk"
+          export TP7_BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # GitHub expressions cannot add, so compute the version code here
+          export VERSION_CODE=$((100000 + ${{ github.run_number }}))
+          export BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          android/build-apk.sh "$GITHUB_WORKSPACE/tp-7.apk"
+          ls -la "$GITHUB_WORKSPACE/tp-7.apk"
 
       - name: Verify .so exports ANativeActivity_onCreate
         run: |
           set -e
-          unzip -o tp7-rust.apk 'lib/arm64-v8a/*.so' -d /tmp/apkso
+          unzip -o tp-7.apk 'lib/arm64-v8a/*.so' -d /tmp/apkso
           SO=$(find /tmp/apkso -name '*.so' | head -1)
           echo "Checking $SO"
           NM=$(find "$ANDROID_NDK_ROOT" -name 'llvm-nm' | head -1)
@@ -188,29 +181,19 @@ jobs:
           fi
           echo "OK: ANativeActivity_onCreate is present"
 
-      - name: Re-sign with fixed keystore
+      - name: Verify APK signing key
         run: |
           set -e
-          AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
-          ZIPALIGN=$(ls "$ANDROID_HOME"/build-tools/*/zipalign | sort | tail -1)
           KS=android-overrides/debug.keystore
-          "$ZIPALIGN" -f -p 4 tp7-rust.apk tp7-rust-aligned.apk || cp tp7-rust.apk tp7-rust-aligned.apk
-          "$AS" sign --ks "$KS" --ks-key-alias androiddebugkey \
-            --ks-pass pass:android --key-pass pass:android \
-            --out tp-7.apk tp7-rust-aligned.apk
-          "$AS" verify --print-certs tp-7.apk | tee /tmp/cert.txt
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs tp-7.apk | tee /tmp/cert.txt
           WANT=$(keytool -list -keystore "$KS" -storepass android -alias androiddebugkey | grep -o 'SHA-256): .*' | sed 's/SHA-256): //' | tr -d ':' | tr 'A-F' 'a-f')
           grep -qi "$WANT" /tmp/cert.txt || { echo "::error::APK not signed with fixed key"; cat /tmp/cert.txt; exit 1; }
-          echo "Signed OK as tp-7.apk"
-          # also keep legacy name for older links
-          cp tp-7.apk tp7.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: tp7-rust-android-apk
           path: |
             tp-7.apk
-            tp7.apk
           if-no-files-found: error
 
   release:

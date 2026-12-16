@@ -1,12 +1,4 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-mod audio;
-mod lyric;
-mod rec;
-mod store;
-mod ui;
-mod update;
-mod fonts;
-
 use eframe::egui;
 
 fn main() -> eframe::Result {
@@ -15,7 +7,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("TP-7", opts, Box::new(|cc| {
-        fonts::install(&cc.egui_ctx);
-        Ok(Box::new(ui::App::new(cc)))
+        tp7::fonts::install(&cc.egui_ctx);
+        Ok(Box::new(tp7::App::new(cc, tp7::Config { low_memory: false })))
     }))
 }

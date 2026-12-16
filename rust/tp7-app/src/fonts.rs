@@ -7,14 +7,16 @@ pub fn install(ctx: &egui::Context) {
     let mut loaded = Vec::new();
 
     for path in candidate_fonts() {
-        if let Ok(bytes) = std::fs::read(&path) {
+        // Mapped, not read: CJK fonts are tens of MB and only the glyphs in use get paged in.
+        let mapped = std::fs::File::open(&path).ok().and_then(|f| unsafe { memmap2::Mmap::map(&f).ok() });
+        if let Some(bytes) = mapped {
             if bytes.len() < 1024 {
                 continue;
             }
             let name = format!("sys{}", loaded.len());
             fonts
                 .font_data
-                .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+                .insert(name.clone(), Arc::new(egui::FontData::from_static(Box::leak(Box::new(bytes)))));
             loaded.push(name);
             if loaded.len() >= 3 {
                 break;
@@ -45,6 +47,9 @@ pub fn install(ctx: &egui::Context) {
 fn candidate_fonts() -> Vec<String> {
     let mut v = Vec::new();
     for p in [
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/DroidSansFallback.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",

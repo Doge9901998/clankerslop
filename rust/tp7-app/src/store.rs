@@ -52,6 +52,9 @@ impl Default for Settings {
 }
 
 pub fn dir() -> PathBuf {
+    if let Some(d) = crate::platform::data_dir() {
+        return d;
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
