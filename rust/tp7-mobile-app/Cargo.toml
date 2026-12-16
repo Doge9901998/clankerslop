@@ -35,13 +35,15 @@ cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }
 
 [package.metadata.android]
 package = "dev.tp7.player.native"
-apk_name = "tp7-native"
+apk_name = "tp-7"
 build_targets = ["aarch64-linux-android"]
 min_sdk_version = 24
 target_sdk_version = 34
+resources = "android-res"
 
 [package.metadata.android.application]
-label = "TP-7 Native"
+label = "TP-7"
+icon = "@mipmap/ic_launcher"
 theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
 
 [[package.metadata.android.uses_permission]]
