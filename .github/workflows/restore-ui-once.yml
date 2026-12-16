@@ -15,105 +15,108 @@ jobs:
         with:
           ref: rust-native-port
           fetch-depth: 0
-      - name: Restore ui.rs from last good commit + MOTOR patch
+      - name: Restore ui.rs + move MOTOR hit after platter
         run: |
           set -euo pipefail
-          # Last known good full UI (before PLACEHOLDER accident)
           git show be29563459dbdd49cfb703320eec308cbea9bffd:rust/tp7-app/src/ui.rs > rust/tp7-app/src/ui.rs
           python3 - <<'PY'
           from pathlib import Path
+          import re
           t = Path('rust/tp7-app/src/ui.rs').read_text()
-          old = '''// Generous hit target so 5-tap is easy on trackpads / touch.
-          let r = ui.interact(Rect::from_center_size(dot_c, vec2((dr * 8.0).max(36.0), (dr * 8.0).max(36.0))), ui.id().with("motor_dot"), Sense::click());
-          if r.clicked() {
-              let now = Instant::now();
-              self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
-              self.dot_taps.push(now);
-              let n = self.dot_taps.len();
-              if n >= 5 {
-                  self.dot_taps.clear();
-                  self.p.toggle_motor_feature();
-                  self.st.tape_stop = self.p.tape_stop;
-                  self.mark();
-                  self.msg = if self.p.tape_stop { "MOTOR ON (tape stop)".into() } else { "MOTOR OFF".into() };
-              } else {
-                  self.msg = format!("MOTOR? {n}/5");
-              }
-          } else if self.dot_taps.len() == 1 && self.dot_taps[0].elapsed().as_millis() > 450 {
-              // Idle single tap → cycle wheel mode (deferred so it does not break 5-tap).
-              self.dot_taps.clear();
-              self.p.cycle_wheel_mode();
-          } else if !self.dot_taps.is_empty() {
-              if self.dot_taps.last().map(|t| t.elapsed().as_millis() > 3000).unwrap_or(false) {
-                  self.dot_taps.clear();
-              }
-          }'''
-          # Normalize indentation in old block to match file (4 spaces base inside fn)
-          old = old.replace('\n          ', '\n        ')
-          new = '''// Hit target for the indicator light. Registered again AFTER the platter so
-          // the wheel's large interact does not steal the 5-tap MOTOR secret.
-          let motor_hit = Rect::from_center_size(dot_c, vec2((dr * 12.0).max(56.0), (dr * 12.0).max(56.0)));'''
-          new = new.replace('\n          ', '\n        ')
-          if old not in t:
-              # already patched?
-              if 'motor_hit' in t:
-                  print('already has motor_hit')
-              else:
-                  raise SystemExit('motor block not found for patch')
-          else:
-              t = t.replace(old, new, 1)
-              insert = '''
-          // ---- MOTOR secret: 5-tap the indicator light (after wheel so clicks are not stolen) ----
-          {
-              let r = ui.interact(motor_hit, ui.id().with("motor_dot"), Sense::click());
-              if r.clicked() {
-                  let now = Instant::now();
-                  self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
-                  self.dot_taps.push(now);
-                  let n = self.dot_taps.len();
-                  if n >= 5 {
-                      self.dot_taps.clear();
-                      self.p.toggle_motor_feature();
-                      self.st.tape_stop = self.p.tape_stop;
-                      self.mark();
-                      self.msg = if self.p.tape_stop {
-                          "MOTOR ON (tape stop)".into()
-                      } else {
-                          "MOTOR OFF".into()
-                      };
-                  } else {
-                      self.msg = format!("MOTOR? {n}/5");
-                  }
-              } else if self.dot_taps.len() == 1 && self.dot_taps[0].elapsed().as_millis() > 450 {
-                  self.dot_taps.clear();
-                  self.p.cycle_wheel_mode();
-              } else if let Some(last) = self.dot_taps.last() {
-                  if last.elapsed().as_millis() > 3000 {
-                      self.dot_taps.clear();
-                  }
-              }
-          }
-          '''
-              insert = insert.replace('\n          ', '\n        ')
-              marker = '        // ---- keys: REC / PLAY / STOP ----'
-              if marker not in t:
-                  raise SystemExit('keys marker missing')
-              t = t.replace(marker, insert + marker, 1)
-              Path('rust/tp7-app/src/ui.rs').write_text(t)
-              print('patched motor_hit, size', len(t))
+          # Extract the motor interact block (from Generous hit ... through its closing braces)
+          m = re.search(
+              r"// Generous hit target so 5-tap is easy on trackpads / touch\..*?else if !self\.dot_taps\.is_empty\(\) \{.*?\n        \}",
+              t,
+              re.S,
+          )
+          if not m:
+              # try alternate: any motor_dot interact block
+              m = re.search(
+                  r"let r = ui\.interact\(Rect::from_center_size\(dot_c,.*?motor_dot.*?\n        \}",
+                  t,
+                  re.S,
+              )
+          if not m:
+              raise SystemExit('could not find motor interact block')
+          block = m.group(0)
+          # Replace early block with motor_hit rect only
+          replacement = (
+              "// MOTOR hit target — interact registered after platter so wheel does not steal taps.\n"
+              "        let motor_hit = Rect::from_center_size(dot_c, vec2((dr * 12.0).max(56.0), (dr * 12.0).max(56.0)));"
+          )
+          t = t[:m.start()] + replacement + t[m.end():]
+          # Rewrite block to use motor_hit
+          block2 = block
+          block2 = re.sub(
+              r"let r = ui\.interact\(Rect::from_center_size\(dot_c, vec2\(\(dr \* 8\.0\)\.max\(36\.0\), \(dr \* 8\.0\)\.max\(36\.0\)\)\), ui\.id\(\)\.with\(\"motor_dot\"\), Sense::click\(\);",
+              'let r = ui.interact(motor_hit, ui.id().with("motor_dot"), Sense::click());',
+              block2,
+              count=1,
+          )
+          # If still has from_center_size(dot_c for motor, force replace interact line
+          if 'motor_dot' in block2 and 'motor_hit' not in block2:
+              block2 = re.sub(
+                  r"let r = ui\.interact\([^;]+;",
+                  'let r = ui.interact(motor_hit, ui.id().with("motor_dot"), Sense::click());',
+                  block2,
+                  count=1,
+              )
+          insert = (
+              "\n        // ---- MOTOR secret: 5-tap indicator (after platter) ----\n"
+              "        {\n"
+              + "\n".join("        " + ln if ln.strip() else ln for ln in block2.splitlines())
+              + "\n        }\n"
+          )
+          # Simpler: just append the original block after keys marker, using motor_hit
+          marker = "        // ---- keys: REC / PLAY / STOP ----"
+          if marker not in t:
+              raise SystemExit('keys marker missing')
+          handler = '''
+        // ---- MOTOR secret: 5-tap the indicator light (after wheel so clicks are not stolen) ----
+        {
+            let r = ui.interact(motor_hit, ui.id().with("motor_dot"), Sense::click());
+            if r.clicked() {
+                let now = Instant::now();
+                self.dot_taps.retain(|t| now.duration_since(*t).as_millis() < 3000);
+                self.dot_taps.push(now);
+                let n = self.dot_taps.len();
+                if n >= 5 {
+                    self.dot_taps.clear();
+                    self.p.toggle_motor_feature();
+                    self.st.tape_stop = self.p.tape_stop;
+                    self.mark();
+                    self.msg = if self.p.tape_stop {
+                        "MOTOR ON (tape stop)".into()
+                    } else {
+                        "MOTOR OFF".into()
+                    };
+                } else {
+                    self.msg = format!("MOTOR? {n}/5");
+                }
+            } else if self.dot_taps.len() == 1 && self.dot_taps[0].elapsed().as_millis() > 450 {
+                self.dot_taps.clear();
+                self.p.cycle_wheel_mode();
+            } else if let Some(last) = self.dot_taps.last() {
+                if last.elapsed().as_millis() > 3000 {
+                    self.dot_taps.clear();
+                }
+            }
+        }
+'''
+          t = t.replace(marker, handler + marker, 1)
+          Path('rust/tp7-app/src/ui.rs').write_text(t)
+          print('ok', len(t), 'motor_hit', t.count('motor_hit'))
           PY
-          # sanity: must be a real rust file
           test "$(wc -c < rust/tp7-app/src/ui.rs)" -gt 10000
           grep -q motor_hit rust/tp7-app/src/ui.rs
-      - name: Cleanup one-shot workflow and junk
+      - name: Cleanup
         run: |
           rm -f .github/workflows/restore-ui-once.yml
-          rm -f rust/tp7-app/src/ui.rs.zlib.b64 rust/tp7-app/src/ui.b64.0 rust/tp7-app/src/ui.b64.1 rust/tp7-app/src/ui.b64.2 rust/tp7-app/src/ui.b64.3
+          rm -f rust/tp7-app/src/ui.rs.zlib.b64 rust/tp7-app/src/ui.b64.* 2>/dev/null || true
       - name: Commit
         run: |
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git add -A
-          git status
           git commit -m "restore: pc ui.rs with MOTOR 5-tap after platter"
           git push origin HEAD:rust-native-port
