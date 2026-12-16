@@ -162,6 +162,15 @@ pub enum WheelMode {
     Speed,
     Scratch,
 }
+impl WheelMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Seek => "SEEK",
+            Self::Speed => "SPEED",
+            Self::Scratch => "SCRATCH",
+        }
+    }
+}
 
 struct MotorAnim {
     from: f64,
@@ -362,6 +371,53 @@ impl MobileEngine {
 
     pub fn take_seek_request(&self) -> Option<f64> {
         self.inner.lock().seek_request.take()
+    }
+
+    /// Non-consuming check so the stream thread does not drop seek targets.
+    pub fn has_seek_request(&self) -> bool {
+        self.inner.lock().seek_request.is_some()
+    }
+
+    /// Move playhead. Reloads the decoder only when the target is outside the
+    /// buffered window (keeps seek/scratch responsive while dragging).
+    pub fn scrub_secs(&self, t: f64) {
+        let mut g = self.inner.lock();
+        let rate = g.sample_rate.max(1) as f64;
+        let dur = g
+            .total_frames
+            .map(|n| n as f64 / rate)
+            .unwrap_or(0.0);
+        let t = t.clamp(0.0, if dur > 0.0 { dur } else { t.max(0.0) });
+        let frame = (t * rate) as u64;
+        g.pos = t * rate;
+        g.ended = false;
+        let outside = match g.window.coverage() {
+            Some((a, b)) => frame < a.saturating_sub(rate as u64 / 4) || frame + 1 > b,
+            None => true,
+        };
+        if outside {
+            g.seek_request = Some(t);
+            g.window.clear();
+        }
+    }
+
+    /// Degrees of platter rotation → seconds of audio for seek/scratch.
+    pub fn wheel_nudge(&self, degrees: f64) {
+        let mode = self.inner.lock().wheel;
+        match mode {
+            WheelMode::Seek => {
+                let t = self.position_secs() + degrees / 12.0;
+                self.scrub_secs(t);
+            }
+            WheelMode::Scratch => {
+                let t = self.position_secs() + degrees / 200.0;
+                self.scrub_secs(t);
+            }
+            WheelMode::Speed => {
+                let mut g = self.inner.lock();
+                g.speed = (g.speed * 2f64.powf(degrees / 360.0)).clamp(0.25, 4.0);
+            }
+        }
     }
 
     pub fn set_speed(&self, s: f64) {
