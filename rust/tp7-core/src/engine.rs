@@ -195,10 +195,35 @@ impl Engine {
             }
         };
         let plan = self.plan();
-        // Motor fully stopped: hold playhead, output silence (still "on" for the wind animation).
+        // Rate zero: hold playhead. While scratching, emit the still sample under the
+        // needle so scrub/scratch is audible; pure motor-stop stays silent.
         if plan.s <= 0.0 {
             self.s_cur = 0.0;
-            self.level = [0.0; 2];
+            if self.scratching {
+                let vol = self.vol;
+                let l = audio.cubic(self.pos, 0) * vol;
+                let r = if audio.channels > 1 {
+                    audio.cubic(self.pos, 1) * vol
+                } else {
+                    l
+                };
+                self.level = [l.abs(), r.abs()];
+                let frames = out.len() / ch;
+                for f in 0..frames {
+                    let o = &mut out[f * ch..f * ch + ch];
+                    if ch == 1 {
+                        o[0] = (l + r) * 0.5;
+                    } else {
+                        o[0] = l;
+                        o[1] = r;
+                        for x in o.iter_mut().skip(2) {
+                            *x = 0.0;
+                        }
+                    }
+                }
+            } else {
+                self.level = [0.0; 2];
+            }
             return;
         }
         let nfr = audio.frames() as f64;
