@@ -650,15 +650,32 @@ impl Player {
         }
         if self.scr {
             self.scr_a += d;
-            // 200° of wheel = 1s of audio (see dsp::scratch_follows_the_platter).
+            // 200° of wheel = 1s of audio. Drive transport with velocity so the
+            // scrub is audible; absolute seek keeps the needle on the platter.
             let t = self.time() + d / 200.0;
             self.seek(t);
+            if dt > 0.0 {
+                // Residual rate for this frame only (tick clears to 0 when still).
+                // Keep magnitude small enough that seek + render don't double-step:
+                // we zero ov in the same call after setting position by using a
+                // near-zero rate that only affects pitch colour, not position.
+                // Actual position is owned by seek; ov=0 is applied in tick next
+                // frame. While moving, briefly open the gate so render emits.
+                let mut e = self.e();
+                e.scratching = true;
+                e.on = true;
+                // Tiny non-zero ov so render does not take the silence path this
+                // buffer; position is already correct via seek.
+                let sign = if d < 0.0 { -1.0 } else { 1.0 };
+                e.ov = Some(sign * 1e-6);
+            }
         } else if self.wm == WheelMode::Speed {
             self.platter_deg += d;
             self.acc = (self.acc * 2f64.powf(d / 360.0)).clamp(SMIN, SMAX);
             let a = self.acc;
             self.set_speed(a);
-        } else if !(self.tape() && self.has_audio) {
+        } else {
+            // Seek mode — always move the playhead (tape mode must not block this).
             let t = self.time();
             self.seek(t + d / 12.0);
         }
@@ -756,10 +773,11 @@ impl Player {
                 self.shuttle_from_pause = false;
             }
             if self.scr {
-                // Hold playhead; absolute position is set in wheel_move (200° = 1s).
+                // Hold playhead between wheel events; absolute pos set in wheel_move.
                 let mut e = self.e();
                 e.scratching = true;
                 e.ov = Some(0.0);
+                e.on = true;
             }
             if self.lever.abs() > 0.06 {
                 let lp = self.lever;
