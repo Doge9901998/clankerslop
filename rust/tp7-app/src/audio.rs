@@ -1,4 +1,5 @@
 //! Audio output via cpal (default). Never starts more than one stream.
+//! Prefer **stereo** (2-ch) so L/R from the decoder are not collapsed to mono.
 use std::sync::{Arc, Mutex};
 use tp7_core::Engine;
 
@@ -19,9 +20,11 @@ pub fn open() -> Out {
     let host = cpal::default_host();
     if let Some(dev) = host.default_output_device() {
         if let Ok(cfg) = dev.default_output_config() {
+            // Prefer stereo even if the default is mono-ish reporting.
+            let channels = cfg.channels().max(2) as usize;
             return Out {
                 rate: cfg.sample_rate().0,
-                channels: cfg.channels() as usize,
+                channels,
                 dev: Some(dev),
                 cfg: Some(cfg),
                 keep: None,
@@ -60,8 +63,14 @@ impl Out {
         if let (Some(dev), Some(cfg)) = (&self.dev, &self.cfg) {
             use cpal::traits::{DeviceTrait, StreamTrait};
             use cpal::SampleFormat as F;
-            let ch = cfg.channels() as usize;
-            let conf: cpal::StreamConfig = cfg.config();
+            // Force stereo stream when the device allows it.
+            let mut conf: cpal::StreamConfig = cfg.config();
+            if conf.channels < 2 {
+                conf.channels = 2;
+            }
+            let ch = conf.channels as usize;
+            self.channels = ch;
+            self.rate = conf.sample_rate.0;
             let err = |e| eprintln!("audio error: {e}");
             macro_rules! build {
                 ($t:ty, $conv:expr) => {{
@@ -93,12 +102,14 @@ impl Out {
             .map_err(|e| e.to_string())?;
             stream.play().map_err(|e| e.to_string())?;
             self.keep = Some(Box::new(stream));
+            eprintln!("tp7 audio: {} Hz × {} ch", self.rate, self.channels);
             return Ok(());
         }
 
         // Fallback silent clock only when there is no real device.
         let rate = self.rate;
-        let ch = self.channels;
+        let ch = self.channels.max(2);
+        self.channels = ch;
         std::thread::spawn(move || {
             let n = (rate / 100) as usize;
             let mut buf = vec![0f32; n * ch];
