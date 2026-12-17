@@ -21,12 +21,18 @@ adb root >/dev/null
 adb wait-for-device
 adb install -r -g "$APK"
 adb logcat -c
+# otherwise a "viewing full screen" tip covers the first launch
+adb shell settings put secure immersive_mode_confirmations confirmed
 
 # first launch creates the data folder
 adb shell am start -W -n $ACT
 sleep 20
 alive "first launch"
 adb exec-out screencap -p > "$OUT/1-first-launch.png"
+adb shell dumpsys window > "$OUT/window.txt"
+grep -E 'InsetsSource.*(navigationBars|ITYPE_NAVIGATION_BAR)' "$OUT/window.txt" || true
+grep -E 'InsetsSource.*(navigationBars|ITYPE_NAVIGATION_BAR).*(mVisible|visible)=false' "$OUT/window.txt" >/dev/null \
+  || fail "navigation bar is still showing"
 adb shell am force-stop $PKG
 
 # two generated tracks: a short one, so auto-advance happens while the screen is off
