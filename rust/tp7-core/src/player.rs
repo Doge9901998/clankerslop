@@ -844,9 +844,8 @@ impl Player {
                 }
             }
             Some(x) if x == 0.0 => {
-                // Hold: keep engine "on" so still-frame / zero-rate path can emit.
-                // Transport rate is zero via ov.
-                self.e().on = true;
+                // Hold needle (rate 0). Match main: transport off while frozen.
+                self.e().on = false;
             }
             Some(_) => {
                 self.e().on = true;
