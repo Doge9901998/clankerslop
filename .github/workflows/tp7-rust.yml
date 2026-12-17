@@ -174,8 +174,8 @@ jobs:
         run: |
           set -e
           export TP7_BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          # GitHub expressions cannot add, so compute the version code here
-          export VERSION_CODE=$((100000 + ${{ github.run_number }}))
+          # must stay above the 16777476 that the older cargo-apk builds used, or phones refuse the update
+          export VERSION_CODE=$((17000000 + ${{ github.run_number }}))
           export BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
           android/build-apk.sh "$GITHUB_WORKSPACE/tp-7.apk"
           ls -la "$GITHUB_WORKSPACE/tp-7.apk"

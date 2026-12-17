@@ -57,7 +57,7 @@ fi
 AAPT2=${AAPT2:-$BT/aapt2}
 "$AAPT2" compile --dir "$RES" -o "$W/res.zip"
 "$AAPT2" link -o "$W/base.apk" -I "$JAR" --manifest "$ROOT/android/AndroidManifest.xml" "$W/res.zip" \
-  --min-sdk-version 24 --target-sdk-version 34 --version-code "${VERSION_CODE:-100000}" --version-name "${VERSION_NAME:-0.2.0}"
+  --min-sdk-version 24 --target-sdk-version 34 --version-code "${VERSION_CODE:-17000000}" --version-name "${VERSION_NAME:-0.2.0}"
 (cd "$W/dex" && zip -q "$W/base.apk" classes.dex)
 (cd "$W" && zip -q -r "$W/base.apk" lib)
 "${ZIPALIGN:-$BT/zipalign}" -f -p 4 "$W/base.apk" "$W/aligned.apk"
