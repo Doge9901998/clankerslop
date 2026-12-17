@@ -87,6 +87,11 @@ pub struct App {
     found: Option<update::Found>,
     manual_check: bool,
     msg: String,
+    // mobile page scroll glide (inertial fling)
+    scroll_y: f32,
+    scroll_v: f32,
+    scroll_drag: bool,
+    scroll_last: Option<(f32, Instant)>,
 }
 
 fn cache_dir() -> std::path::PathBuf {
@@ -214,6 +219,10 @@ impl App {
             found: None,
             manual_check: false,
             msg: String::new(),
+            scroll_y: 0.0,
+            scroll_v: 0.0,
+            scroll_drag: false,
+            scroll_last: None,
         };
         // reopen where we were
         if let Some(i) = app.p.tracks.iter().position(|t| t.src == app.st.last_src) {
@@ -670,13 +679,86 @@ impl eframe::App for App {
         self.lvl += (target - self.lvl) * 0.3;
 
         let pg = if self.st.dark { Color32::from_rgb(0x12, 0x12, 0x12) } else if self.st.black { Color32::from_rgb(0xcf, 0xcf, 0xcf) } else { Color32::from_rgb(0xf0, 0xf0, 0xf1) };
+        // Mobile: inertial page scroll (fling / glide). Desktop keeps normal ScrollArea.
+        let mobile = platform::ANDROID || self.cfg.low_memory;
+        if mobile && !self.scroll_drag {
+            let dt = ctx.input(|i| i.unstable_dt).max(1e-4);
+            if self.scroll_v.abs() > 8.0 {
+                self.scroll_y = (self.scroll_y + self.scroll_v * dt).max(0.0);
+                // Exponential friction ~ glide that settles in ~0.4–0.7s
+                self.scroll_v *= (-6.5 * dt).exp();
+                if self.scroll_v.abs() < 12.0 {
+                    self.scroll_v = 0.0;
+                }
+                ctx.request_repaint();
+            } else {
+                self.scroll_v = 0.0;
+            }
+        }
+
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pg)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let mut area = egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .drag_to_scroll(true);
+            if mobile {
+                // Drive offset while gliding; while dragging, egui owns the offset.
+                if !self.scroll_drag && self.scroll_v.abs() > 0.0 {
+                    area = area.vertical_scroll_offset(self.scroll_y);
+                } else if !self.scroll_drag {
+                    // Keep programmatic position stable between frames
+                    area = area.vertical_scroll_offset(self.scroll_y);
+                }
+            }
+            let out = area.show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     self.device(ui, ctx);
                     self.panel(ui);
                 });
             });
+            if mobile {
+                let y = out.state.offset.y;
+                let max_y = out.content_size.y - out.inner_rect.height();
+                let max_y = max_y.max(0.0);
+                let pointer_down = ui.input(|i| i.pointer.any_down());
+                if pointer_down {
+                    if (y - self.scroll_y).abs() > 0.25 || self.scroll_drag {
+                        let now = Instant::now();
+                        if let Some((py, t0)) = self.scroll_last {
+                            let dt = now.duration_since(t0).as_secs_f32().max(1e-3);
+                            // Blend toward latest sample so short flicks still register
+                            let sample = (y - py) / dt;
+                            self.scroll_v = self.scroll_v * 0.35 + sample * 0.65;
+                        }
+                        self.scroll_last = Some((y, now));
+                        self.scroll_drag = true;
+                        self.scroll_y = y;
+                    }
+                } else if self.scroll_drag {
+                    // Finger up → keep velocity for glide
+                    self.scroll_drag = false;
+                    self.scroll_last = None;
+                    self.scroll_v = self.scroll_v.clamp(-5500.0, 5500.0);
+                    // Tiny movements shouldn't coast
+                    if self.scroll_v.abs() < 180.0 {
+                        self.scroll_v = 0.0;
+                    }
+                    self.scroll_y = y.clamp(0.0, max_y);
+                    if self.scroll_v.abs() > 0.0 {
+                        ctx.request_repaint();
+                    }
+                } else if self.scroll_v.abs() < 1.0 {
+                    // Scrollbar / wheel adjustments while idle
+                    self.scroll_y = y.clamp(0.0, max_y);
+                } else {
+                    self.scroll_y = self.scroll_y.clamp(0.0, max_y);
+                    if self.scroll_y <= 0.0 && self.scroll_v < 0.0 {
+                        self.scroll_v = 0.0;
+                    }
+                    if self.scroll_y >= max_y && self.scroll_v > 0.0 {
+                        self.scroll_v = 0.0;
+                    }
+                }
+            }
         });
         self.pace(ctx);
     }
