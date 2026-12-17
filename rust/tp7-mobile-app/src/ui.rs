@@ -144,6 +144,13 @@ pub struct MobileApp {
     pick_list: Vec<PathBuf>,
     picked: Vec<bool>,
     show_picker: bool,
+    // lyric link
+    lyric_on: bool,
+    np_key: String,
+    np_asked: bool,
+    key_box: Option<String>,
+    link: crate::lyric::Link,
+    np_last: (String, bool, i64, f64, Instant, f64),
 }
 
 impl MobileApp {
@@ -170,6 +177,12 @@ impl MobileApp {
             pick_list: vec![],
             picked: vec![],
             show_picker: false,
+            lyric_on: true,
+            np_key: String::new(),
+            np_asked: false,
+            key_box: None,
+            link: crate::lyric::spawn(crate::lyric::NP_HOST),
+            np_last: (String::new(), false, -1, 1.0, Instant::now(), 0.0),
         }
     }
 
@@ -370,6 +383,7 @@ impl eframe::App for MobileApp {
             self.last_bg_playing = playing;
         }
 
+        self.lyric_tick();
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
@@ -377,6 +391,98 @@ impl eframe::App for MobileApp {
 impl MobileApp {
 
     /// Pixel layout matches desktop `tp7-app` `device()` (black edition).
+
+    fn lyric_tick(&mut self) {
+        while let Ok(ev) = self.link.events.try_recv() {
+            match ev {
+                crate::lyric::Event::BadKey => {
+                    self.np_key.clear();
+                    self.np_asked = false;
+                    self.key_box = Some(String::new());
+                    self.msg = "Lyric link: bad key (403) — enter again".into();
+                }
+                crate::lyric::Event::Ok => {}
+                crate::lyric::Event::Err(e) => {
+                    self.msg = format!("Lyric link error: {e}");
+                }
+            }
+        }
+        if !self.lyric_on {
+            return;
+        }
+        let pl = self.eng.is_playing();
+        let name = self
+            .cur
+            .and_then(|i| self.tracks.get(i))
+            .map(|p| {
+                crate::lyric::clean_title(
+                    &p.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        let st_playing = self.cur.is_some() && pl;
+        let dur = self.eng.duration_secs();
+        let pos = self
+            .eng
+            .position_secs()
+            .min(if dur > 0.0 { dur } else { f64::MAX });
+        let mut r = (self.eng.speed() * self.eng.motor()).clamp(0.0, 16.0);
+        if r < 0.05 && pl {
+            r = 0.05;
+        }
+        if self.eng.reverse() {
+            r = -r;
+        }
+        let r = (r * 1000.0).round() / 1000.0;
+        let mk = format!(
+            "{}|{}|{}",
+            self.cur.map(|c| c as i64).unwrap_or(-1),
+            name,
+            self.tracks.len()
+        );
+        let dd = dur.round() as i64;
+        let (lmk, lst, ldd, lr, ln, lp) = self.np_last.clone();
+        if mk == lmk && st_playing == lst && dd == ldd && r == lr {
+            let exp = lp + if lst { ln.elapsed().as_secs_f64() * lr.abs() } else { 0.0 };
+            if (pos - exp).abs() < 1.5 && ln.elapsed().as_secs() < 10 {
+                return;
+            }
+        }
+        if self.np_key.is_empty() {
+            if !st_playing || self.np_asked {
+                return;
+            }
+            self.np_asked = true;
+            self.key_box = Some(String::new());
+            self.msg = "Lyric link: type key, Enter to save (empty = off)".into();
+            return;
+        }
+        self.np_last = (mk, st_playing, dd, r, Instant::now(), pos);
+        self.link.send(crate::lyric::Send {
+            key: self.np_key.clone(),
+            title: name,
+            playing: st_playing,
+            pos,
+            rate: r,
+        });
+    }
+
+    fn lyric_off(&mut self) {
+        if !self.np_key.is_empty() {
+            self.link.send(crate::lyric::Send {
+                key: self.np_key.clone(),
+                title: String::new(),
+                playing: false,
+                pos: 0.0,
+                rate: 1.0,
+            });
+        }
+        self.lyric_on = false;
+        self.msg = "Lyric link OFF".into();
+    }
+
     fn draw_device(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let avail = ui.available_width();
         let w = (avail - 84.0).clamp(260.0, 400.0);
@@ -749,6 +855,17 @@ impl MobileApp {
                 let m = self.eng.cycle_wheel();
                 self.msg = format!("WHEEL {}", m.label());
             }
+            let lyric_label = if self.lyric_on { "LYRIC: ON" } else { "LYRIC: OFF" };
+            if btn(ui, lyric_label, self.lyric_on).clicked() {
+                if self.lyric_on {
+                    self.lyric_off();
+                } else {
+                    self.lyric_on = true;
+                    self.np_asked = false;
+                    self.np_last.0.clear();
+                    self.msg = "Lyric link ON".into();
+                }
+            }
             if btn(ui, "REV", false).clicked() {
                 let r = !self.eng.reverse();
                 self.eng.set_reverse(r);
@@ -778,13 +895,36 @@ impl MobileApp {
         });
 
         ui.add_space(4.0);
+        if let Some(k) = &mut self.key_box {
+            ui.horizontal(|ui| {
+                let te = ui.add(
+                    egui::TextEdit::singleline(k)
+                        .password(true)
+                        .hint_text("Lyric key, Enter")
+                        .desired_width(200.0),
+                );
+                te.request_focus();
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let v = k.trim().to_string();
+                    self.key_box = None;
+                    if v.is_empty() {
+                        self.lyric_off();
+                    } else {
+                        self.np_key = v;
+                        self.np_last.0.clear();
+                        self.msg = "Lyric key saved — press Play".into();
+                    }
+                }
+            });
+        }
         ui.label(
             egui::RichText::new(format!(
-                "{}  ·  {:.2} MB{}  ·  {}",
+                "{}  ·  {:.2} MB{}  ·  {}{}",
                 self.msg,
                 self.eng.window_bytes() as f64 / (1024.0 * 1024.0),
                 if self.motor_on { "  ·  MOTOR" } else { "" },
-                self.eng.wheel_mode().label()
+                self.eng.wheel_mode().label(),
+                if self.lyric_on { "  ·  LYRIC" } else { "" },
             ))
             .size(12.0)
             .color(h(0xaaaaaa)),
