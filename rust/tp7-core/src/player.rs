@@ -691,7 +691,7 @@ impl Player {
         self.wheel_v = 0.0;
         self.tape_scrub = false;
     }
-    pub fn wheel_scrollpub fn wheel_scroll(&mut self, dy: f64) {
+    pub fn wheel_scroll(&mut self, dy: f64) {
         if self.wm != WheelMode::Speed {
             let t = self.time();
             self.seek(t + dy / 40.0);
