@@ -18,6 +18,7 @@ required-features = []
 [dependencies]
 tp7-mobile = { path = "../tp7-mobile" }
 log = "0.4"
+ureq = { version = "2", default-features = true, features = ["json"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
@@ -54,6 +55,9 @@ max_sdk_version = 32
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.MODIFY_AUDIO_SETTINGS"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.WAKE_LOCK"
