@@ -1006,63 +1006,82 @@ impl App {
         painter.rect_filled(oled.expand(0.35 * cq), CornerRadius::same((1.7 * cq) as u8), Color32::from_rgb(0x3a, 0x3a, 0x3a));
         painter.rect_filled(oled, CornerRadius::same((1.4 * cq) as u8), Color32::BLACK);
         {
-            // OLED readouts: size fonts to the bezel and ellipsize the title so it never
-            // hard-clips mid-glyph (that is what produced "YUJI JUM:" style garbage on phones).
-            let pc = painter.with_clip_rect(oled);
-            let pad = (1.3 * cq).max(3.0);
+            // OLED readouts. On Android, fractional font sizes / positions cause glyphs to
+            // eat into each other; keep everything on whole pixels and ellipsize cleanly.
+            let snap = |v: f32| v.round();
+            let pad = snap((1.4 * cq).max(3.0));
+            // Clip a hair larger than the black bezel so glyph margins are not shaved off.
+            let clip = oled.expand(1.0);
+            let pc = painter.with_clip_rect(clip);
+
             let mut title = self.p.title().to_uppercase();
             if rec_on {
                 title = "REC".into();
             } else if self.armed {
                 title = "ARMED".into();
             }
-            // Title row — leave a little air for the rounded corners.
-            let title_size = (3.6 * cq).clamp(9.5, 14.0);
-            let mut font = FontId::proportional(title_size);
+            // Prefer a modest integer size so the font atlas is stable.
+            let title_px = snap((3.4 * cq).clamp(10.0, 13.0)).max(10.0);
+            let font = FontId::proportional(title_px);
             let max_w = (oled.width() - pad * 2.0).max(8.0);
-            let mut galley = pc.layout_no_wrap(title.clone(), font.clone(), Color32::WHITE);
+
+            // Fit title: measure full string, then ellipsize by whole characters.
+            let mut shown = title.clone();
+            let mut galley = pc.layout_no_wrap(shown.clone(), font.clone(), Color32::WHITE);
             if galley.size().x > max_w {
-                font = FontId::proportional((title_size * 0.85).max(9.0));
-                galley = pc.layout_no_wrap(title.clone(), font.clone(), Color32::WHITE);
-            }
-            if galley.size().x > max_w {
-                // Walk back by characters until the ellipsized string fits.
                 let chars: Vec<char> = title.chars().collect();
-                let mut n = chars.len();
-                while n > 0 {
-                    n -= 1;
-                    let candidate: String = chars[..n].iter().collect::<String>().trim_end().to_string() + "…";
+                let mut lo = 0usize;
+                let mut hi = chars.len();
+                shown = "…".into();
+                while lo < hi {
+                    let mid = (lo + hi + 1) / 2;
+                    let candidate: String = chars[..mid].iter().collect::<String>().trim_end().to_string() + "…";
                     let g = pc.layout_no_wrap(candidate.clone(), font.clone(), Color32::WHITE);
-                    if g.size().x <= max_w || n == 0 {
-                        title = candidate;
+                    if g.size().x <= max_w {
+                        shown = candidate;
                         galley = g;
-                        break;
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
                     }
                 }
+                if lo == 0 {
+                    galley = pc.layout_no_wrap(shown.clone(), font.clone(), Color32::WHITE);
+                }
             }
-            let title_pos = oled.min + vec2(pad, pad * 0.65);
+
+            let title_pos = pos2(snap(oled.min.x + pad), snap(oled.min.y + pad * 0.55));
             pc.galley(title_pos, galley);
 
-            // Counter (TP-7 style mm.ss) bottom-left; track badge bottom-right.
+            // Counter (mm.ss) bottom-left.
             let t = if let Some(r) = &self.rec { r.secs() } else { self.p.time() };
             let counter = fmt_counter(t);
-            let cfont = FontId::monospace((2.4 * cq).clamp(8.0, 11.0));
-            pc.text(
-                pos2(oled.min.x + pad, oled.max.y - pad),
-                Align2::LEFT_BOTTOM,
-                counter,
-                cfont,
-                Color32::WHITE,
+            let cpx = snap((2.3 * cq).clamp(9.0, 11.0)).max(9.0);
+            let cfont = FontId::monospace(cpx);
+            let cgalley = pc.layout_no_wrap(counter, cfont, Color32::WHITE);
+            let cpos = pos2(
+                snap(oled.min.x + pad),
+                snap(oled.max.y - pad - cgalley.size().y),
             );
+            pc.galley(cpos, cgalley);
+
+            // Track badge bottom-right.
             let trk = self.p.cur.map(|c| format!("{:02}", c + 1)).unwrap_or_else(|| "--".into());
-            let badge_h = (2.8 * cq).clamp(10.0, 14.0);
-            let badge_w = (3.8 * cq).clamp(14.0, 20.0);
+            let bpx = snap((2.0 * cq).clamp(8.0, 10.0)).max(8.0);
+            let bfont = FontId::monospace(bpx);
+            let bgalley = pc.layout_no_wrap(trk, bfont, Color32::BLACK);
+            let badge_w = snap((bgalley.size().x + 1.2 * cq).max(3.4 * cq));
+            let badge_h = snap((bgalley.size().y + 0.8 * cq).max(2.6 * cq));
             let tr = Rect::from_min_max(
-                pos2(oled.max.x - pad - badge_w, oled.max.y - pad - badge_h),
-                pos2(oled.max.x - pad, oled.max.y - pad),
+                pos2(snap(oled.max.x - pad - badge_w), snap(oled.max.y - pad - badge_h)),
+                pos2(snap(oled.max.x - pad), snap(oled.max.y - pad)),
             );
-            pc.rect_filled(tr, CornerRadius::same((0.7 * cq).clamp(2.0, 4.0) as u8), Color32::WHITE);
-            pc.text(tr.center(), Align2::CENTER_CENTER, trk, FontId::monospace((2.1 * cq).clamp(7.5, 10.5)), Color32::BLACK);
+            pc.rect_filled(tr, CornerRadius::same(snap((0.7 * cq).clamp(2.0, 4.0)) as u8), Color32::WHITE);
+            let bpos = pos2(
+                snap(tr.center().x - bgalley.size().x * 0.5),
+                snap(tr.center().y - bgalley.size().y * 0.5),
+            );
+            pc.galley(bpos, bgalley);
         }
         // "M" boxes
         let mbox = |c: Pos2, rot: bool| {
