@@ -149,6 +149,21 @@ jobs:
               path = os.path.join(d, "ic_launcher.png")
               im.save(path, "PNG")
               print(folder, size, os.path.getsize(path))
+          # Android 8+: adaptive icon, laid out like the old Capacitor build's (foreground inset on #161616)
+          fg = Image.open("assets/icon-foreground.png").convert("RGBA")
+          os.makedirs(os.path.join(base, "drawable-nodpi"), exist_ok=True)
+          fg.resize((432, 432), Image.Resampling.LANCZOS).save(os.path.join(base, "drawable-nodpi", "ic_foreground.png"))
+          def xml(folder, name, text):
+              os.makedirs(os.path.join(base, folder), exist_ok=True)
+              with open(os.path.join(base, folder, name), "w") as f:
+                  f.write('<?xml version="1.0" encoding="utf-8"?>\n' + text + "\n")
+          ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+          xml("values", "ic_colors.xml", '<resources><color name="ic_background">#161616</color></resources>')
+          xml("drawable", "ic_foreground_inset.xml",
+              f'<inset {ns} android:drawable="@drawable/ic_foreground" android:inset="16.7%" />')
+          xml("mipmap-anydpi-v26", "ic_launcher.xml",
+              f'<adaptive-icon {ns}><background android:drawable="@color/ic_background" />'
+              '<foreground android:drawable="@drawable/ic_foreground_inset" /></adaptive-icon>')
           print("icons ready")
           PY
           find rust/tp7-mobile-app/android-res -type f | sort
@@ -206,11 +221,15 @@ jobs:
           name: smoke-apk
           path: tp-7-x86_64.apk
           if-no-files-found: error
+          retention-days: 1
 
   android-smoke:
     needs: android
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -234,6 +253,13 @@ jobs:
           name: smoke-screens
           path: smoke/
           if-no-files-found: ignore
+      # the test-only APK is not something to download
+      - name: Remove the emulator APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[] | select(.name=="smoke-apk") | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
 
   release:
     needs: [windows, linux, android, android-smoke]
