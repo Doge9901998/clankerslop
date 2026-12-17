@@ -14,6 +14,8 @@ pub enum Reply {
     Url(String),
     Key(String),
     Error(String),
+    /// notification buttons, headphones unplugged, another app taking audio focus
+    Media(String),
 }
 
 static DATA: OnceLock<PathBuf> = OnceLock::new();
@@ -35,6 +37,7 @@ pub fn parse_reply(s: &str) -> Option<Reply> {
         "url" => Reply::Url(rest.trim().to_string()),
         "key" => Reply::Key(rest.trim().to_string()),
         "error" => Reply::Error(rest.trim().to_string()),
+        "media" => Reply::Media(rest.trim().to_string()),
         _ => return None,
     })
 }
@@ -73,6 +76,7 @@ mod imp {
     pub fn mic_allowed() -> bool {
         true
     }
+    pub fn set_playback(_state: &str, _title: &str) {}
     pub fn open_url(u: &str) {
         if !(u.starts_with("https://") || u.starts_with("http://")) {
             return;
@@ -128,6 +132,9 @@ mod imp {
     }
     pub fn mic_allowed() -> bool {
         call("micAllowed", &[]).unwrap_or(false)
+    }
+    pub fn set_playback(state: &str, title: &str) {
+        call("setPlayback", &[state, title]);
     }
     pub fn open_url(u: &str) {
         call("openUrl", &[u]);

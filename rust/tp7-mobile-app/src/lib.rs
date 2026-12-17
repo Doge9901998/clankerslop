@@ -5,7 +5,7 @@ const CFG: tp7::Config = tp7::Config { low_memory: true };
 
 fn create(cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::App> {
     tp7::fonts::install(&cc.egui_ctx);
-    Box::new(tp7::App::new(cc, CFG))
+    Box::new(tp7::Shared::new(tp7::App::new(cc, CFG), &cc.egui_ctx))
 }
 
 /// Phone-sized preview on a PC.

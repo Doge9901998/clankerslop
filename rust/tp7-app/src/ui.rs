@@ -2,8 +2,8 @@
 use crate::{audio, lyric, platform, rec, store, update};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, CornerRadius, Sense, Shape, Stroke, Ui};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tp7_core::player::{fmt_counter, fmt_time, Ab, LoopMode, WheelMode};
 use tp7_core::{Audio, Player, Track};
@@ -32,6 +32,11 @@ pub struct App {
     out: audio::Out,
     cfg: Config,
     idle_since: Option<Instant>,
+    last_tick: Instant,
+    /// when the last frame was drawn
+    last_frame: Instant,
+    loading: bool,
+    playback: (&'static str, String),
     focused: bool,
     dtx: Sender<String>,
     drx: Receiver<String>,
@@ -158,6 +163,10 @@ impl App {
         let mut app = App {
             cfg,
             idle_since: None,
+            last_tick: Instant::now(),
+            last_frame: Instant::now(),
+            loading: false,
+            playback: ("stop", String::new()),
             focused: true,
             dtx,
             drx,
@@ -572,102 +581,65 @@ impl App {
     }
 }
 
+/// The app plus a thread that keeps it running while nothing is being drawn (screen off, app in
+/// the background). Android stops asking for frames then, so without this the playlist would stall.
+pub struct Shared(Arc<Mutex<Sendable>>);
+
+struct Sendable(App);
+// SAFETY: `App` is only !Send because cpal marks its stream handles so. The mutex gives one thread
+// at a time exclusive access, and the Android stream (AAudio / Oboe) may be controlled from any thread.
+unsafe impl std::marker::Send for Sendable {}
+
+impl Shared {
+    pub fn new(app: App, ctx: &egui::Context) -> Self {
+        let shared = Arc::new(Mutex::new(Sendable(app)));
+        let weak = Arc::downgrade(&shared);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let Some(app) = weak.upgrade() else { break };
+            let mut g = app.lock().unwrap_or_else(|p| p.into_inner());
+            g.0.background_tick(&ctx);
+        });
+        Shared(shared)
+    }
+}
+
+impl eframe::App for Shared {
+    fn update(&mut self, ctx: &egui::Context, f: &mut eframe::Frame) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).0.update(ctx, f);
+    }
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).0.on_exit(gl);
+    }
+}
+
+impl App {
+    fn background_tick(&mut self, ctx: &egui::Context) {
+        if self.last_frame.elapsed() < Duration::from_millis(700) {
+            return; // the screen is live; `update` is doing the work
+        }
+        // no finger can be on the wheel or lever if nothing is on screen
+        if self.wheel_on {
+            self.p.wheel_up();
+            self.wheel_on = false;
+        }
+        self.lever_on = false;
+        self.p.lever = 0.0;
+        self.advance(ctx);
+        self.drive_audio(false);
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
-        let dt = ctx.input(|i| i.unstable_dt) as f64;
-        // loader / pickers / updater
-        if let Some(i) = self.p.want_load.take() {
-            let src = self.p.tracks.get(i).map(|t| t.src.clone()).unwrap_or_default();
-            self.p.cues = self.st.cues.get(&src).cloned().unwrap_or_default();
-            spawn_load(self.ltx.clone(), ctx.clone(), i, src, self.cfg.low_memory);
-        }
-        while let Ok((i, r)) = self.lrx.try_recv() {
-            match r {
-                Ok(a) => self.p.audio_ready(i, a),
-                Err(e) => self.p.load_failed(i, &format!("Could not load that audio: {e}")),
-            }
-        }
-        while let Ok(ps) = self.frx.try_recv() {
-            self.add_paths(ps);
-        }
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             self.add_paths(dropped);
         }
-        for r in platform::poll() {
-            match r {
-                platform::Reply::Files(f) => self.add_paths(f),
-                platform::Reply::Url(u) => {
-                    self.url = u;
-                    self.add_url();
-                }
-                platform::Reply::Key(k) => self.apply_key(&k),
-                platform::Reply::Error(e) => self.msg = e,
-            }
-        }
-        while let Ok(m) = self.drx.try_recv() {
-            self.msg = m;
-        }
-        while let Ok(r) = self.urx.try_recv() {
-            match r {
-                Ok(f) => {
-                    if self.manual_check {
-                        self.msg = match &f {
-                            Some(f) => format!("Update available: {}", f.tag),
-                            None => match update::current_tag() {
-                                Some(t) => format!("You have the latest version ({t})."),
-                                None => "You have the latest version.".into(),
-                            },
-                        };
-                    }
-                    if self.st.auto_update && !platform::ANDROID {
-                        if let Some(found) = f.clone().filter(|f| f.tag != self.st.last_offered_update) {
-                            self.fetch_update(found, ctx);
-                        }
-                    }
-                    self.found = f;
-                }
-                Err(_) => {
-                    if self.manual_check {
-                        self.msg = "Could not check for updates.".into();
-                    }
-                }
-            }
-            self.manual_check = false;
-        }
         self.keys(ctx);
-        self.p.tick(dt);
-        // cues persist per track. Not while a load is pending: auto-advance has already cleared the
-        // cues for the new track, and saving that would erase the ones stored for it.
-        if let Some(c) = self.p.cur.filter(|_| self.p.want_load.is_none()).and_then(|c| self.p.tracks.get(c)) {
-            let src = c.src.clone();
-            if self.st.cues.get(&src).cloned().unwrap_or_default() != self.p.cues {
-                if self.p.cues.is_empty() {
-                    self.st.cues.remove(&src);
-                } else {
-                    self.st.cues.insert(src, self.p.cues.clone());
-                }
-                self.mark();
-            }
-        }
-        if !self.p.msg.is_empty() {
-            self.msg = self.p.msg.clone();
-        } else if self.msg.starts_with("Loading") {
-            self.msg.clear();
-        }
-        self.lyric_tick();
-        if self.p.playing() {
-            if let Some(c) = self.p.cur.and_then(|c| self.p.tracks.get(c)) {
-                if self.dirty || self.last_save.elapsed().as_secs() >= 3 {
-                    self.st.last_src = c.src.clone();
-                    self.st.last_t = self.p.time();
-                    self.dirty = true;
-                }
-            }
-        }
-        if self.dirty && self.last_save.elapsed().as_secs() >= 3 {
-            self.save_now();
-        }
+        self.last_frame = Instant::now();
+        self.advance(ctx);
         // meters
         let target = if let Some(r) = &self.rec {
             (r.level() * 1.4).min(1.0)
@@ -700,15 +672,113 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// Audio device and redraw scheduling.
-    fn pace(&mut self, ctx: &egui::Context) {
-        let (focused, touching) = ctx.input(|i| (i.focused, i.pointer.any_down()));
-        if self.focused && !focused && self.dirty {
-            self.save_now(); // a phone may kill a backgrounded app without calling on_exit
+    /// Everything that must keep going whether or not a frame is being drawn: loading, the player
+    /// clock (auto-advance, loops), lyric link and saving.
+    fn advance(&mut self, ctx: &egui::Context) {
+        let dt = self.last_tick.elapsed().as_secs_f64().min(0.25);
+        self.last_tick = Instant::now();
+        // loader / pickers / updater
+        if let Some(i) = self.p.want_load.take() {
+            let src = self.p.tracks.get(i).map(|t| t.src.clone()).unwrap_or_default();
+            self.p.cues = self.st.cues.get(&src).cloned().unwrap_or_default();
+            self.loading = true;
+            spawn_load(self.ltx.clone(), ctx.clone(), i, src, self.cfg.low_memory);
         }
-        self.focused = focused;
-        let playing = self.p.playing();
-        let sounding = playing || self.wheel_on || self.lever_on;
+        while let Ok((i, r)) = self.lrx.try_recv() {
+            self.loading = false;
+            match r {
+                Ok(a) => self.p.audio_ready(i, a),
+                Err(e) => self.p.load_failed(i, &format!("Could not load that audio: {e}")),
+            }
+        }
+        while let Ok(ps) = self.frx.try_recv() {
+            self.add_paths(ps);
+        }
+        for r in platform::poll() {
+            match r {
+                platform::Reply::Files(f) => self.add_paths(f),
+                platform::Reply::Url(u) => {
+                    self.url = u;
+                    self.add_url();
+                }
+                platform::Reply::Key(k) => self.apply_key(&k),
+                platform::Reply::Error(e) => self.msg = e,
+                platform::Reply::Media(c) => match c.as_str() {
+                    "toggle" => self.p.toggle(true),
+                    "next" => self.p.step(1),
+                    "prev" => self.p.prev_key(),
+                    "pause" if self.p.playing() => self.p.toggle(true),
+                    _ => {}
+                },
+            }
+        }
+        while let Ok(m) = self.drx.try_recv() {
+            self.msg = m;
+        }
+        while let Ok(r) = self.urx.try_recv() {
+            match r {
+                Ok(f) => {
+                    if self.manual_check {
+                        self.msg = match &f {
+                            Some(f) => format!("Update available: {}", f.tag),
+                            None => match update::current_tag() {
+                                Some(t) => format!("You have the latest version ({t})."),
+                                None => "You have the latest version.".into(),
+                            },
+                        };
+                    }
+                    if self.st.auto_update && !platform::ANDROID {
+                        if let Some(found) = f.clone().filter(|f| f.tag != self.st.last_offered_update) {
+                            self.fetch_update(found, ctx);
+                        }
+                    }
+                    self.found = f;
+                }
+                Err(_) => {
+                    if self.manual_check {
+                        self.msg = "Could not check for updates.".into();
+                    }
+                }
+            }
+            self.manual_check = false;
+        }
+        self.p.tick(dt);
+        // cues persist per track. Not while a load is pending: auto-advance has already cleared the
+        // cues for the new track, and saving that would erase the ones stored for it.
+        if let Some(c) = self.p.cur.filter(|_| self.p.want_load.is_none()).and_then(|c| self.p.tracks.get(c)) {
+            let src = c.src.clone();
+            if self.st.cues.get(&src).cloned().unwrap_or_default() != self.p.cues {
+                if self.p.cues.is_empty() {
+                    self.st.cues.remove(&src);
+                } else {
+                    self.st.cues.insert(src, self.p.cues.clone());
+                }
+                self.mark();
+            }
+        }
+        if !self.p.msg.is_empty() {
+            self.msg = self.p.msg.clone();
+        } else if self.msg.starts_with("Loading") {
+            self.msg.clear();
+        }
+        self.lyric_tick();
+        if self.p.playing() {
+            if let Some(c) = self.p.cur.and_then(|c| self.p.tracks.get(c)) {
+                if self.dirty || self.last_save.elapsed().as_secs() >= 3 {
+                    self.st.last_src = c.src.clone();
+                    self.st.last_t = self.p.time();
+                    self.dirty = true;
+                }
+            }
+        }
+        if self.dirty && self.last_save.elapsed().as_secs() >= 3 {
+            self.save_now();
+        }
+    }
+
+    /// Open, pause or reopen the audio device to match what is going on.
+    fn drive_audio(&mut self, focused: bool) {
+        let sounding = self.p.playing() || self.wheel_on || self.lever_on;
         if sounding {
             self.idle_since = None;
             self.out.set_active(true);
@@ -719,6 +789,36 @@ impl App {
             }
         }
         self.out.revive(&self.p.eng);
+        self.report_playback();
+    }
+
+    /// Tell the phone's playback service (screen-off playback, notification) what we are doing.
+    fn report_playback(&mut self) {
+        let title = self.p.cur.and_then(|c| self.p.tracks.get(c)).map(|t| t.title.clone());
+        // a track that is still loading counts as playing, so the service survives auto-advance
+        let changing = (self.loading || self.p.want_load.is_some()) && self.p.autoplay_on_load;
+        let state = match &title {
+            _ if self.rec.is_some() => "rec",
+            Some(_) if self.p.playing() || changing => "play",
+            Some(_) => "pause",
+            None => "stop",
+        };
+        let now = (state, title.unwrap_or_default());
+        if self.playback.0 != now.0 || self.playback.1 != now.1 {
+            platform::set_playback(now.0, &now.1);
+            self.playback = now;
+        }
+    }
+
+    /// Audio device and redraw scheduling.
+    fn pace(&mut self, ctx: &egui::Context) {
+        let (focused, touching) = ctx.input(|i| (i.focused, i.pointer.any_down()));
+        if self.focused && !focused && self.dirty {
+            self.save_now(); // a phone may kill a backgrounded app without calling on_exit
+        }
+        self.focused = focused;
+        self.drive_audio(focused);
+        let sounding = self.p.playing() || self.wheel_on || self.lever_on;
         let interacting = touching || self.wheel_on || self.lever_on;
         let animating = sounding || self.rec.is_some() || self.lvl > 0.01 || self.p.flash.is_some();
         let ms = if interacting {

@@ -103,7 +103,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
 
       - name: Fixed signing key
         env:
@@ -196,13 +196,52 @@ jobs:
             tp-7.apk
           if-no-files-found: error
 
+      - name: Build emulator APK (x86_64, test only)
+        run: |
+          export BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          ABI=x86_64 android/build-apk.sh "$GITHUB_WORKSPACE/tp-7-x86_64.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-apk
+          path: tp-7-x86_64.apk
+          if-no-files-found: error
+
+  android-smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: smoke-apk }
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -no-boot-anim -gpu swiftshader_indirect
+          script: android/smoke-test.sh tp-7-x86_64.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-screens
+          path: smoke/
+          if-no-files-found: ignore
+
   release:
-    needs: [windows, linux, android]
+    needs: [windows, linux, android, android-smoke]
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-native-port'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: { path: out, merge-multiple: true }
+        with: { path: out, pattern: "tp7-*", merge-multiple: true }
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

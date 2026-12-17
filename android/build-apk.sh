@@ -9,34 +9,42 @@ BT=${BUILD_TOOLS:-$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)}
 JAR=${ANDROID_JAR:-$ANDROID_HOME/platforms/android-34/android.jar}
 KS=${KEYSTORE:-$ROOT/android-overrides/debug.keystore}
 RES=$ROOT/rust/tp7-mobile-app/android-res
+# ABI=x86_64 builds for an emulator; releases are arm64
+ABI=${ABI:-arm64-v8a}
+case $ABI in
+  arm64-v8a) TRIPLE=aarch64-linux-android ;;
+  x86_64) TRIPLE=x86_64-linux-android ;;
+  *) echo "unsupported ABI $ABI" >&2; exit 1 ;;
+esac
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-mkdir -p "$W/lib/arm64-v8a" "$W/classes" "$W/dex"
+mkdir -p "$W/lib/$ABI" "$W/classes" "$W/dex"
 
 if [ -n "${SKIP_NATIVE:-}" ]; then
-  cp "$SKIP_NATIVE"/*.so "$W/lib/arm64-v8a/"
+  cp "$SKIP_NATIVE"/*.so "$W/lib/$ABI/"
 else
   NDK=${ANDROID_NDK_HOME:?}
   TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64
   export ANDROID_NDK_ROOT=$NDK ANDROID_NDK=$NDK
-  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TC/bin/aarch64-linux-android24-clang
-  export CC_aarch64_linux_android=$TC/bin/aarch64-linux-android24-clang
-  export CXX_aarch64_linux_android=$TC/bin/aarch64-linux-android24-clang++
-  export AR_aarch64_linux_android=$TC/bin/llvm-ar
+  ENVT=${TRIPLE//-/_}
+  export "CARGO_TARGET_${ENVT^^}_LINKER=$TC/bin/${TRIPLE}24-clang"
+  export "CC_$ENVT=$TC/bin/${TRIPLE}24-clang"
+  export "CXX_$ENVT=$TC/bin/${TRIPLE}24-clang++"
+  export "AR_$ENVT=$TC/bin/llvm-ar"
 
   # libopus: build it with the NDK's own CMake toolchain, then point audiopus_sys at it
   cd "$ROOT/rust"
   OPUS_SRC=$(cargo metadata --format-version 1 | python3 -c 'import json,sys,os; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="audiopus_sys"))')/opus
-  OPUS=$ROOT/rust/target/opus-android
+  OPUS=$ROOT/rust/target/opus-android-$ABI
   cmake -S "$OPUS_SRC" -B "$OPUS/build" -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX="$OPUS/out" -DCMAKE_INSTALL_LIBDIR=lib
   cmake --build "$OPUS/build" --parallel
   cmake --install "$OPUS/build"
-  OPUS_LIB_DIR="$OPUS/out" OPUS_NO_PKG=1 cargo build --release --target aarch64-linux-android -p tp7-mobile-app --lib
+  OPUS_LIB_DIR="$OPUS/out" OPUS_NO_PKG=1 cargo build --release --target $TRIPLE -p tp7-mobile-app --lib
 
-  cp target/aarch64-linux-android/release/libtp7_mobile_app.so "$W/lib/arm64-v8a/"
-  cp "$TC/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$W/lib/arm64-v8a/"
+  cp target/$TRIPLE/release/libtp7_mobile_app.so "$W/lib/$ABI/"
+  cp "$TC/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$W/lib/$ABI/"
 fi
 
 javac -source 8 -target 8 -Xlint:-options -encoding utf-8 -classpath "$JAR" -d "$W/classes" $(find "$ROOT/android/java" -name '*.java')

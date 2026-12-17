@@ -5,11 +5,13 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Process;
 import android.provider.OpenableColumns;
 import android.text.InputType;
@@ -32,7 +34,9 @@ import java.util.List;
 public class MainActivity extends NativeActivity {
     private static final int PICK = 1;
     private static final int MIC = 2;
-    private int sequence;
+    private static final int NOTIFY = 3;
+    private static int sequence;
+    private boolean asked;
 
     /** Called from Rust: the "+ FILES" button. */
     public void pickFiles() {
@@ -202,8 +206,27 @@ public class MainActivity extends NativeActivity {
         });
     }
 
-    private synchronized void reply(String kind, String body) {
-        File dir = new File(getFilesDir(), "inbox");
+    /** Called from Rust whenever playing / paused / recording or the track changes. */
+    public void setPlayback(final String state, final String title) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                boolean active = "play".equals(state) || "rec".equals(state);
+                if (active && !asked && Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                    asked = true;
+                    requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, NOTIFY);
+                }
+            }
+        });
+        PlaybackService.update(getApplicationContext(), state, title);
+    }
+
+    private void reply(String kind, String body) {
+        reply(this, kind, body);
+    }
+
+    static synchronized void reply(Context context, String kind, String body) {
+        File dir = new File(context.getFilesDir(), "inbox");
         dir.mkdirs();
         String name = System.currentTimeMillis() + "-" + (sequence++);
         File tmp = new File(dir, name + ".tmp");
@@ -220,11 +243,18 @@ public class MainActivity extends NativeActivity {
         }
     }
 
+    /** Back leaves the player running, like other music apps. */
+    @Override
+    public void onBackPressed() {
+        moveTaskToBack(true);
+    }
+
     @Override
     protected void onDestroy() {
+        stopService(new Intent(this, PlaybackService.class));
         super.onDestroy();
         // the native event loop cannot be created twice in one process
-        if (isFinishing()) {
+        if (!isChangingConfigurations()) {
             Process.killProcess(Process.myPid());
         }
     }

@@ -8,4 +8,4 @@ mod store;
 pub mod ui;
 mod update;
 
-pub use ui::{App, Config};
+pub use ui::{App, Config, Shared};
