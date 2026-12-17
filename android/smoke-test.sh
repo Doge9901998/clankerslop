@@ -17,7 +17,7 @@ fail() {
 }
 alive() { adb shell pidof $PKG >/dev/null || fail "app is not running ($1)"; }
 
-adb root >/dev/null
+adb root >/dev/null || { sleep 10; adb wait-for-device; adb root >/dev/null; }  # the first try sometimes drops
 adb wait-for-device
 adb install -r -g "$APK"
 adb logcat -c
