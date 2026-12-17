@@ -337,3 +337,64 @@ fn wheel_speed_mode_and_limits() {
     p.set_pitch(1000.0);
     assert_eq!(p.pitch(), 240.0);
 }
+
+/// render `n` 10 ms blocks, turning the wheel by `deg` before each; returns the loudest sample
+fn turn(p: &mut tp7_core::Player, n: usize, deg: f64) -> f32 {
+    let mut peak = 0f32;
+    for _ in 0..n {
+        if deg != 0.0 {
+            p.wheel_move(deg, 0.01);
+        }
+        p.tick(0.01);
+        let mut b = vec![0f32; 480 * 2];
+        p.eng.lock().unwrap().render(&mut b, 2);
+        peak = b.iter().fold(peak, |m, v| m.max(v.abs()));
+    }
+    peak
+}
+#[test]
+fn scratch_is_audible_both_ways_and_silent_when_held() {
+    let mut p = player_with(1);
+    finish_load(&mut p);
+    p.seek(5.0);
+    p.wm = WheelMode::Scratch;
+    p.wheel_down();
+    assert!(turn(&mut p, 50, 2.0) > 0.1, "forwards is silent");
+    assert!((p.time() - 5.5).abs() < 0.1, "t={}", p.time());
+    assert!(turn(&mut p, 100, -2.0) > 0.1, "backwards is silent");
+    assert!((p.time() - 4.5).abs() < 0.1, "t={}", p.time());
+    turn(&mut p, 40, 0.0);
+    assert_eq!(turn(&mut p, 10, 0.0), 0.0, "a held record is silent");
+    p.wheel_up();
+    assert!(turn(&mut p, 10, 0.0) > 0.1, "resumes after letting go");
+    assert!(p.playing());
+}
+#[test]
+fn tape_mode_wheel_scrubs_audibly() {
+    let mut p = player_with(1);
+    finish_load(&mut p);
+    p.pause();
+    p.seek(5.0);
+    p.toggle_tape();
+    p.wheel_down();
+    assert!(turn(&mut p, 50, 0.6) > 0.1, "60 deg/s = 2x forwards");
+    assert!(p.time() > 5.5, "t={}", p.time());
+    let t = p.time();
+    assert!(turn(&mut p, 50, -0.6) > 0.1, "backwards is audible");
+    assert!(p.time() < t - 0.5, "t={}", p.time());
+    p.wheel_up();
+    turn(&mut p, 2, 0.0);
+    assert!(!p.playing(), "was paused, stays paused");
+}
+#[test]
+fn seek_mode_wheel_moves_the_playhead() {
+    let mut p = player_with(1);
+    finish_load(&mut p);
+    p.pause();
+    p.seek(5.0);
+    p.wheel_down();
+    p.wheel_move(12.0, 0.01);
+    p.tick(0.01);
+    assert!((p.time() - 6.0).abs() < 0.01);
+    p.wheel_up();
+}

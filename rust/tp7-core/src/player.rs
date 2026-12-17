@@ -85,8 +85,16 @@ pub struct Player {
     pub loop_a: f64,
     pub loop_b: f64,
     pub tape_stop: bool,
-    /// Lever/scratch temporarily forced transport while paused.
-    shuttle_from_pause: bool,
+    /// While the lever / wheel is driving the tape: whether it was playing before.
+    shuttle: Option<bool>,
+    /// the wheel was touched on the hub (a tap there only switches mode)
+    pub on_hub: bool,
+    /// playhead and platter angle when the record was touched
+    scr_p: f64,
+    scr_a0: f64,
+    /// seconds since the wheel last moved, and whether it moved since touch-down
+    still: f64,
+    turned: bool,
     pub want_load: Option<usize>,
     pub autoplay_on_load: bool,
     pub resume_at: f64,
@@ -126,7 +134,12 @@ impl Player {
             loop_a: 0.0,
             loop_b: 0.0,
             tape_stop: false,
-            shuttle_from_pause: false,
+            shuttle: None,
+            on_hub: false,
+            scr_p: 0.0,
+            scr_a0: 0.0,
+            still: 0.0,
+            turned: false,
             want_load: None,
             autoplay_on_load: true,
             resume_at: 0.0,
@@ -247,6 +260,7 @@ impl Player {
     }
     fn stop_all(&mut self) {
         self.motor = None;
+        self.shuttle = None;
         self.want_load = None;
         self.has_audio = false;
         let mut e = self.e();
@@ -321,8 +335,10 @@ impl Player {
     }
     pub fn pause(&mut self) {
         self.motor = None;
-        self.shuttle_from_pause = false;
+        self.shuttle = None;
         let mut e = self.e();
+        e.ov = None;
+        e.scratching = false;
         e.on = false;
         e.mm = 1.0;
     }
@@ -639,20 +655,26 @@ impl Player {
         self.dragging = true;
         self.wheel_v = 0.0;
         self.acc = self.speed();
+        self.turned = false;
+        self.still = 0.0;
         self.scr = self.wm == WheelMode::Scratch && self.has_audio;
         if self.scr {
-            self.scr_a = self.time() * 30.0 + self.platter_deg;
+            self.scr_p = self.time();
+            self.scr_a = self.scr_p * 30.0 + self.platter_deg;
+            self.scr_a0 = self.scr_a;
         }
     }
     pub fn wheel_move(&mut self, d: f64, dt: f64) {
         if dt > 0.0 {
             self.wheel_v = self.wheel_v * 0.5 + (d / dt.max(0.008)) * 0.5;
         }
+        self.still = 0.0;
+        if d.abs() > 0.5 {
+            self.turned = true;
+        }
         if self.scr {
+            // the audio chases this angle in tick(), which is what makes it audible
             self.scr_a += d;
-            // 200° of wheel = 1s of audio (see dsp::scratch_follows_the_platter).
-            let t = self.time() + d / 200.0;
-            self.seek(t);
         } else if self.wm == WheelMode::Speed {
             self.platter_deg += d;
             self.acc = (self.acc * 2f64.powf(d / 360.0)).clamp(SMIN, SMAX);
@@ -670,6 +692,7 @@ impl Player {
         }
         self.dragging = false;
         self.wheel_v = 0.0;
+        self.on_hub = false;
     }
     pub fn wheel_scroll(&mut self, dy: f64) {
         if self.wm != WheelMode::Speed {
@@ -745,33 +768,56 @@ impl Player {
             }
         }
         if self.has_audio {
-            let shuttle = self.scr || self.lever.abs() > 0.06;
-            if shuttle {
-                if !self.e().on {
-                    self.shuttle_from_pause = true;
+            let r = self.shuttle_rate(dt);
+            self.drive(r);
+        }
+    }
+
+    /// The signed rate the hand on the wheel or lever asks for, if any.
+    fn shuttle_rate(&mut self, dt: f64) -> Option<f64> {
+        self.still += dt;
+        let scratching = self.scr && (!self.on_hub || self.turned);
+        self.e().scratching = scratching;
+        if scratching {
+            // chase the position the finger points at: audio locks to the platter and holds still when you do.
+            // 200° of platter = 1 s of audio (33 1/3 rpm).
+            let t = (self.scr_p + (self.scr_a - self.scr_a0) / 200.0).clamp(0.0, self.dur());
+            let r = ((t - self.time()) / (1.5 * dt).max(0.06)).clamp(-16.0, 16.0);
+            return Some(if r.abs() < 0.04 { 0.0 } else { r });
+        }
+        if self.dragging && self.turned && self.wm == WheelMode::Seek && self.tape() {
+            // TAPE mode: turning the reel plays the tape; 30°/s = 1x, backwards = reversed audio
+            if self.still > 0.07 {
+                self.wheel_v *= 0.75;
+            }
+            let r = (self.wheel_v / 30.0).clamp(-16.0, 16.0);
+            return Some(if r.abs() < 0.03 { 0.0 } else { r });
+        }
+        if self.lever.abs() > 0.06 {
+            let lp = self.lever;
+            return Some(if lp < 0.0 { self.speed() * 2f64.powf(-lp * 4.0) } else { -2f64.powf(lp * 4.0) });
+        }
+        None
+    }
+
+    fn drive(&mut self, rate: Option<f64>) {
+        match rate {
+            Some(mut r) => {
+                let (t, d, on) = (self.time(), self.dur(), self.e().on);
+                if (r > 0.0 && t >= d - 0.001) || (r < 0.0 && t <= 0.001) {
+                    r = 0.0; // at either end of the tape
                 }
-                self.e().on = true;
-            } else if self.shuttle_from_pause {
-                self.e().on = false;
-                self.shuttle_from_pause = false;
-            }
-            if self.scr {
-                // Hold playhead; absolute position is set in wheel_move (200° = 1s).
+                self.shuttle.get_or_insert(on);
                 let mut e = self.e();
-                e.scratching = true;
-                e.ov = Some(0.0);
+                e.ov = Some(r);
+                e.on = true;
             }
-            if self.lever.abs() > 0.06 {
-                let lp = self.lever;
-                let r = if lp < 0.0 {
-                    self.speed() * 2f64.powf(-lp * 4.0)
-                } else {
-                    -2f64.powf(lp * 4.0)
-                };
-                self.e().ov = Some(r);
-            } else if !self.scr {
-                self.e().ov = None;
-                self.e().scratching = false;
+            None => {
+                if let Some(was_on) = self.shuttle.take() {
+                    let mut e = self.e();
+                    e.ov = None;
+                    e.on = was_on;
+                }
             }
         }
     }

@@ -999,6 +999,7 @@ impl App {
                     self.wheel_t0 = Instant::now();
                     self.wheel_fired = false;
                     self.wheel_pause = false;
+                    self.p.on_hub = self.wheel_hub;
                     self.p.wheel_down();
                 } else if self.wheel_on && inp.primary_down() {
                     let mut d = a - self.wheel_last;
