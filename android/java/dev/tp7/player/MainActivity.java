@@ -4,17 +4,24 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.View;
 import android.view.WindowInsets;
@@ -23,25 +30,31 @@ import android.view.WindowManager;
 import android.widget.EditText;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * The native app plus the few things only Java can do: the system file picker, text entry,
- * the microphone permission and opening links. Answers go to Rust as small files in files/inbox
- * (see rust/tp7-app/src/platform.rs).
+ * the microphone permission, opening links, and in-app APK updates. Answers go to Rust as
+ * small files in files/inbox (see rust/tp7-app/src/platform.rs).
  */
 public class MainActivity extends NativeActivity {
     private static final int PICK = 1;
     private static final int MIC = 2;
     private static final int NOTIFY = 3;
+    private static final String INSTALL_ACTION = "dev.tp7.player.native.INSTALL_RESULT";
+    private static final String APK_NAME = "tp7-update.apk";
     private static int sequence;
     private boolean asked;
+    private BroadcastReceiver installReceiver;
 
     /** Called from Rust: the "+ FILES" button. */
     public void pickFiles() {
@@ -198,7 +211,7 @@ public class MainActivity extends NativeActivity {
         return false;
     }
 
-    /** Called from Rust: update downloads. */
+    /** Called from Rust: open a link in the browser. */
     public void openUrl(final String url) {
         runOnUiThread(new Runnable() {
             public void run() {
@@ -209,6 +222,210 @@ public class MainActivity extends NativeActivity {
                 }
             }
         });
+    }
+
+    /**
+     * Called from Rust auto-updater: download the APK, then hand it to PackageInstaller.
+     * Android still shows a confirm dialog; after that we close so the package can be replaced.
+     */
+    public void downloadAndInstall(final String url) {
+        if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
+            reply("error", "Update address is not allowed.");
+            return;
+        }
+        new Thread(new Runnable() {
+            public void run() {
+                HttpURLConnection c = null;
+                File part = new File(getCacheDir(), APK_NAME + ".part");
+                File apk = new File(getCacheDir(), APK_NAME);
+                try {
+                    reply("error", "Downloading update…"); // status line in the app
+                    URL u = new URL(url);
+                    c = (HttpURLConnection) u.openConnection();
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(60000);
+                    c.setInstanceFollowRedirects(true);
+                    c.setRequestProperty("User-Agent", "tp7-android");
+                    c.setRequestProperty("Accept", "*/*");
+                    int code = c.getResponseCode();
+                    // Follow one more hop if the first client did not (some devices).
+                    if (code >= 300 && code < 400) {
+                        String loc = c.getHeaderField("Location");
+                        c.disconnect();
+                        if (loc == null) {
+                            throw new IOException("Redirect without Location (HTTP " + code + ")");
+                        }
+                        c = (HttpURLConnection) new URL(loc).openConnection();
+                        c.setConnectTimeout(20000);
+                        c.setReadTimeout(60000);
+                        c.setInstanceFollowRedirects(true);
+                        c.setRequestProperty("User-Agent", "tp7-android");
+                        code = c.getResponseCode();
+                    }
+                    if (code != 200) {
+                        throw new IOException("Download failed (HTTP " + code + ")");
+                    }
+                    long total = c.getContentLengthLong();
+                    InputStream in = c.getInputStream();
+                    OutputStream out = new FileOutputStream(part);
+                    long done = 0;
+                    try {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            out.write(buf, 0, n);
+                            done += n;
+                        }
+                    } finally {
+                        out.close();
+                        in.close();
+                    }
+                    if (total > 0 && done != total) {
+                        throw new IOException("Download was cut off.");
+                    }
+                    if (apk.exists()) {
+                        apk.delete();
+                    }
+                    if (!part.renameTo(apk)) {
+                        // cross-device rename can fail; copy instead
+                        copyFile(part, apk);
+                        part.delete();
+                    }
+                    if (apk.length() < 1000) {
+                        throw new IOException("Downloaded file is too small to be an APK.");
+                    }
+                    final File ready = apk;
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            try {
+                                startInstall(ready);
+                            } catch (Exception e) {
+                                reply("error", "Install failed: " + e.getMessage());
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    part.delete();
+                    String msg = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
+                    reply("error", "Update download failed: " + msg);
+                } finally {
+                    if (c != null) {
+                        c.disconnect();
+                    }
+                }
+            }
+        }).start();
+    }
+
+    private static void copyFile(File from, File to) throws IOException {
+        InputStream in = new FileInputStream(from);
+        try {
+            OutputStream out = new FileOutputStream(to);
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+            } finally {
+                out.close();
+            }
+        } finally {
+            in.close();
+        }
+    }
+
+    private void startInstall(File apk) throws Exception {
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            Intent s = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName()));
+            s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(s);
+            reply("error", "Allow TP-7 to install updates, then try again.");
+            return;
+        }
+        ensureInstallReceiver();
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params =
+                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        if (Build.VERSION.SDK_INT >= 31) {
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        }
+        int id = installer.createSession(params);
+        PackageInstaller.Session session = installer.openSession(id);
+        try {
+            InputStream in = new FileInputStream(apk);
+            OutputStream out = session.openWrite("tp7.apk", 0, apk.length());
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                session.fsync(out);
+            } finally {
+                out.close();
+                in.close();
+            }
+            Intent result = new Intent(INSTALL_ACTION);
+            result.setPackage(getPackageName());
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) {
+                flags |= PendingIntent.FLAG_MUTABLE;
+            }
+            PendingIntent pending = PendingIntent.getBroadcast(this, id, result, flags);
+            session.commit(pending.getIntentSender());
+            reply("error", "Confirm the install when prompted.");
+        } finally {
+            session.close();
+        }
+    }
+
+    private void ensureInstallReceiver() {
+        if (installReceiver != null) {
+            return;
+        }
+        installReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    @SuppressWarnings("deprecation")
+                    Intent confirm = (Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                    if (confirm != null) {
+                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        try {
+                            context.startActivity(confirm);
+                        } catch (Throwable e) {
+                            reply("error", "Could not open the installer: " + e);
+                            return;
+                        }
+                        // Close so the package can be replaced; install UI stays on screen.
+                        final Activity a = MainActivity.this;
+                        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                            public void run() {
+                                if (Build.VERSION.SDK_INT >= 21) {
+                                    a.finishAndRemoveTask();
+                                } else {
+                                    a.finish();
+                                }
+                            }
+                        }, 900);
+                    }
+                } else if (status == PackageInstaller.STATUS_SUCCESS) {
+                    reply("error", "Update installed.");
+                } else if (status != -999) {
+                    String text = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                    reply("error", "Install failed" + (text == null ? " (" + status + ")" : ": " + text));
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(INSTALL_ACTION);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(installReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(installReceiver, filter);
+        }
     }
 
     /** Called from Rust whenever playing / paused / recording or the track changes. */
@@ -300,6 +517,13 @@ public class MainActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if (installReceiver != null) {
+            try {
+                unregisterReceiver(installReceiver);
+            } catch (Exception ignored) {
+            }
+            installReceiver = null;
+        }
         stopService(new Intent(this, PlaybackService.class));
         super.onDestroy();
         // the native event loop cannot be created twice in one process
