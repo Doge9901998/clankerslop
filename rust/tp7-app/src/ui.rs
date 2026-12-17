@@ -1051,7 +1051,7 @@ impl App {
             }
 
             let title_pos = pos2(snap(oled.min.x + pad), snap(oled.min.y + pad * 0.55));
-            pc.galley(title_pos, galley);
+            pc.galley(title_pos, galley, Color32::WHITE);
 
             // Counter (mm.ss) bottom-left.
             let t = if let Some(r) = &self.rec { r.secs() } else { self.p.time() };
@@ -1063,7 +1063,7 @@ impl App {
                 snap(oled.min.x + pad),
                 snap(oled.max.y - pad - cgalley.size().y),
             );
-            pc.galley(cpos, cgalley);
+            pc.galley(cpos, cgalley, Color32::WHITE);
 
             // Track badge bottom-right.
             let trk = self.p.cur.map(|c| format!("{:02}", c + 1)).unwrap_or_else(|| "--".into());
@@ -1081,7 +1081,7 @@ impl App {
                 snap(tr.center().x - bgalley.size().x * 0.5),
                 snap(tr.center().y - bgalley.size().y * 0.5),
             );
-            pc.galley(bpos, bgalley);
+            pc.galley(bpos, bgalley, Color32::BLACK);
         }
         // "M" boxes
         let mbox = |c: Pos2, rot: bool| {
