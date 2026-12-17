@@ -11,10 +11,17 @@ pub struct Send {
     pub pos: f64,
     pub rate: f64,
 }
+
+pub enum Event {
+    BadKey,
+    Ok,
+    Err(String),
+}
+
 pub struct Link {
     tx: Sender<Send>,
-    /// receives `true` when the server answered 403 (wrong key)
-    pub bad_key: Receiver<bool>,
+    /// server / network events
+    pub events: Receiver<Event>,
 }
 
 pub fn clean_title(t: &str) -> String {
@@ -30,7 +37,7 @@ pub fn clean_title(t: &str) -> String {
 
 pub fn spawn(host: &'static str) -> Link {
     let (tx, rx) = channel::<Send>();
-    let (btx, brx) = channel::<bool>();
+    let (etx, erx) = channel::<Event>();
     std::thread::spawn(move || {
         // native-tls helps on Windows where pure rustls can fail corporate roots
         let agent = ureq::AgentBuilder::new()
@@ -58,22 +65,31 @@ pub fn spawn(host: &'static str) -> Link {
                 Ok(resp) => {
                     let code = resp.status();
                     if code == 403 {
-                        let _ = btx.send(true);
+                        let _ = etx.send(Event::BadKey);
+                        eprintln!("[lyric] 403 bad key");
+                    } else {
+                        let _ = etx.send(Event::Ok);
+                        eprintln!("[lyric] ok status={code} title={:?}", m.title);
                     }
-                    eprintln!("[lyric] ok status={code} title={:?}", m.title);
                 }
                 Err(ureq::Error::Status(403, _)) => {
-                    let _ = btx.send(true);
+                    let _ = etx.send(Event::BadKey);
                     eprintln!("[lyric] 403 bad key");
                 }
                 Err(e) => {
-                    eprintln!("[lyric] request failed: {e}");
+                    let msg = e.to_string();
+                    eprintln!("[lyric] request failed: {msg}");
+                    let _ = etx.send(Event::Err(msg));
                 }
             }
         }
     });
-    Link { tx, bad_key: brx }
+    Link {
+        tx,
+        events: erx,
+    }
 }
+
 impl Link {
     pub fn send(&self, m: Send) {
         let _ = self.tx.send(m);

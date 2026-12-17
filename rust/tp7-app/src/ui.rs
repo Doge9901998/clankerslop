@@ -426,13 +426,23 @@ impl App {
 
     // ----- lyric link -----
     fn lyric_tick(&mut self) {
-        while let Ok(true) = self.link.bad_key.try_recv() {
-            self.st.np_key.clear();
-            self.np_asked = false;
-            self.msg = "Lyric link: server rejected the key (403). Enter it again.".into();
-            self.key_box = Some(String::new());
-            self.key_need_focus = true;
-            self.mark();
+        while let Ok(ev) = self.link.events.try_recv() {
+            match ev {
+                lyric::Event::BadKey => {
+                    self.st.np_key.clear();
+                    self.np_asked = false;
+                    self.msg = "Lyric link: server rejected the key (403). Enter it again.".into();
+                    self.key_box = Some(String::new());
+                    self.key_need_focus = true;
+                    self.mark();
+                }
+                lyric::Event::Ok => {
+                    // quiet success — keep prior status message if user-facing
+                }
+                lyric::Event::Err(e) => {
+                    self.msg = format!("Lyric link error: {e}");
+                }
+            }
         }
         if !self.st.lyric {
             return;
@@ -446,7 +456,11 @@ impl App {
         let name = cur.as_ref().map(|t| lyric::clean_title(&t.title)).unwrap_or_default();
         let dur = self.p.dur();
         let pos = self.p.time().min(if dur > 0.0 { dur } else { f64::MAX });
-        let mut r = self.p.speed().clamp(0.05, 16.0);
+        // Effective rate: speed × motor (tape-stop), signed when reverse.
+        let mut r = (self.p.speed() * self.p.motor_factor()).clamp(0.0, 16.0);
+        if r < 0.05 && self.p.playing() {
+            r = 0.05; // avoid zero rate while notionally playing
+        }
         if self.p.running_back() {
             r = -r;
         }
@@ -1402,8 +1416,10 @@ impl App {
                     self.lyric_off();
                 } else {
                     self.st.lyric = true;
+                    self.np_asked = false;
                     self.np_last.0.clear();
                     self.mark();
+                    self.msg = "Lyric link ON".into();
                 }
             }
             ui.add_space(8.0);

@@ -55,18 +55,15 @@ pub fn start_stream(eng: Arc<MobileEngine>, path: PathBuf) -> Result<StreamHandl
             if let Err(e) = decode_from(&eng_t, &path, rate, channels, start_secs, stop_t.clone()) {
                 log::warn!("stream decode: {e}");
             }
-            // Wait for next seek or stop
+            // Wait for next seek or stop — never consume seek here (outer loop takes it).
             let mut waited = 0;
             while !stop_t.load(Ordering::Relaxed) {
-                if eng_t.take_seek_request().is_some() {
-                    // put it back by seeking again
+                if eng_t.has_seek_request() {
                     break;
                 }
-                // Peek without consuming: if playing near edge, keep alive
                 thread::sleep(std::time::Duration::from_millis(40));
                 waited += 1;
-                if waited > 2 && eng_t.take_seek_request().is_none() {
-                    // idle — check again for seek via position gap is handled by open/seek_secs
+                if waited > 2 {
                     if !eng_t.is_playing() {
                         continue;
                     }
@@ -195,7 +192,7 @@ fn decode_from(
         if frame_pos > pos.saturating_add(max_ahead) {
             thread::sleep(std::time::Duration::from_millis(25));
             // New seek requested?
-            if eng.take_seek_request().is_some() {
+            if eng.has_seek_request() {
                 return Ok(());
             }
             continue;
@@ -252,7 +249,7 @@ fn decode_from(
             Err(_) => break,
         }
 
-        if eng.take_seek_request().is_some() {
+        if eng.has_seek_request() {
             return Ok(());
         }
     }

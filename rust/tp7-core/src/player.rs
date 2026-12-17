@@ -181,6 +181,10 @@ impl Player {
     pub fn speed(&self) -> f64 {
         self.e().speed
     }
+    /// MOTOR / tape-stop factor (1 = full speed, 0 = stopped).
+    pub fn motor_factor(&self) -> f64 {
+        self.e().mm.clamp(0.0, 1.0)
+    }
     pub fn pitch(&self) -> f64 {
         self.e().pst
     }
