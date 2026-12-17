@@ -84,5 +84,10 @@ sleep 10
 [ "$(adb shell pidof $PKG)" = "$PID" ] || fail "app restarted or died when reopened"
 adb exec-out screencap -p > "$OUT/3-reopened.png"
 adb logcat -d > "$OUT/logcat.txt"
-if grep -E "FATAL EXCEPTION|Fatal signal|panicked at" "$OUT/logcat.txt"; then fail "crash in logcat"; fi
+# Only fail on crashes in *our* process — emulator system apps (e.g. searchbox) often log
+# unrelated Fatal signal / SIGILL noise that is not the TP-7 APK.
+PKG_ESC=$(printf '%s' "$PKG" | sed 's/\./\\./g')
+if grep -E "FATAL EXCEPTION:.*${PKG_ESC}|Fatal signal .*${PKG_ESC}|panicked at" "$OUT/logcat.txt"   | grep -E "${PKG_ESC}|tp7|panicked at"; then
+  fail "crash in logcat"
+fi
 echo "smoke test passed"
