@@ -35,6 +35,7 @@ pub struct App {
     last_tick: Instant,
     /// when the last frame was drawn
     last_frame: Instant,
+    swiped: bool,
     loading: bool,
     playback: (&'static str, String),
     focused: bool,
@@ -165,6 +166,7 @@ impl App {
             idle_since: None,
             last_tick: Instant::now(),
             last_frame: Instant::now(),
+            swiped: false,
             loading: false,
             playback: ("stop", String::new()),
             focused: true,
@@ -330,7 +332,18 @@ impl App {
         let prev = self.prev_down.insert(id, down).unwrap_or(false);
         (down && !prev, !down && prev, down)
     }
+    /// Is a finger resting on this control? Raw pointer state, so the control can sense clicks only
+    /// (leaving drags to the page scroll) and long presses still last as long as the finger does.
+    fn finger_on(&self, ctx: &egui::Context, resp: &egui::Response) -> bool {
+        !self.swiped && ctx.input(|i| i.pointer.primary_down() && i.pointer.press_origin().map_or(false, |o| resp.interact_rect.contains(o)))
+    }
     fn hold_ev(&mut self, id: &'static str, down: bool, thr: f32) -> Hold {
+        if self.swiped {
+            // the finger is scrolling the page: neither a tap nor a hold
+            if !self.hold_t.get(id).map_or(false, |h| h.1) {
+                self.hold_t.remove(id);
+            }
+        }
         let (pr, rel, _) = self.edges(id, down);
         if pr {
             self.hold_t.insert(id, (Instant::now(), false));
@@ -637,6 +650,11 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.add_paths(dropped);
         }
+        // a finger that moves up or down (not on the wheel or lever) is scrolling
+        let (down, dy) = ctx.input(|i| {
+            (i.pointer.primary_down(), i.pointer.press_origin().zip(i.pointer.latest_pos()).map_or(0.0, |(a, b)| (b.y - a.y).abs()))
+        });
+        self.swiped = down && !self.wheel_on && !self.lever_on && (self.swiped || dy > 10.0);
         self.keys(ctx);
         self.last_frame = Instant::now();
         self.advance(ctx);
@@ -1085,12 +1103,12 @@ impl App {
             for (id, cx, cy, sym) in [("vp", 92.1f32, 63.9f32, "+"), ("vm", 83.0, 70.2, "−")] {
                 let cc = pos2(fx(cx), fy(cy));
                 let rr = w * 0.077 / 2.0;
-                let resp = ui.interact(Rect::from_center_size(cc, vec2(rr * 2.4, rr * 2.4)), ui.id().with(id), Sense::click_and_drag());
+                let resp = ui.interact(Rect::from_center_size(cc, vec2(rr * 2.4, rr * 2.4)), ui.id().with(id), Sense::click());
                 painter.circle_filled(cc, rr + 0.3 * cq, th.vr);
                 painter.circle_filled(cc, rr, th.v2);
                 painter.circle_filled(cc - vec2(0.0, rr * 0.1), rr * 0.85, th.v1.gamma_multiply(0.9));
                 painter.text(cc, Align2::CENTER_CENTER, sym, FontId::proportional(4.4 * cq * 1.3), th.vfg);
-                if self.repeat(if id == "vp" { "vp" } else { "vm" }, resp.is_pointer_button_down_on()) {
+                if { let f = self.finger_on(ctx, &resp); self.repeat(if id == "vp" { "vp" } else { "vm" }, f) } {
                     let v = self.p.volume() + if id == "vp" { 0.05 } else { -0.05 };
                     self.p.set_volume(v);
                     self.mark();
@@ -1169,8 +1187,8 @@ impl App {
         let keys: [(&'static str, f32, f32); 3] = [("rec", 0.0, 23.8), ("pp", 24.9, 24.0), ("stop", 50.0, 24.2)];
         for (id, x, kw) in keys {
             let rc = R(x, 75.9, kw, 24.1);
-            let resp = ui.interact(rc, ui.id().with(id), Sense::click_and_drag());
-            let down = resp.is_pointer_button_down_on();
+            let resp = ui.interact(rc, ui.id().with(id), Sense::click());
+            let down = self.finger_on(ctx, &resp);
             let rcd = if down { rc.translate(vec2(0.0, 0.4 * cq)) } else { rc };
             let r6 = (0.6 * cq) as u8;
             let rad = CornerRadius { nw: r6, ne: r6, sw: if id == "rec" { (2.6 * cq) as u8 } else { 0 }, se: 0 };
@@ -1288,8 +1306,9 @@ impl App {
             }
         }
         // long-press on the OLED shows file info
-        let oresp = ui.interact(oled, ui.id().with("oled"), Sense::click_and_drag());
-        if self.hold_ev("oled", oresp.is_pointer_button_down_on(), 0.55) == Hold::Held {
+        let oresp = ui.interact(oled, ui.id().with("oled"), Sense::click());
+        let on_oled = self.finger_on(ctx, &oresp);
+        if self.hold_ev("oled", on_oled, 0.55) == Hold::Held {
             if let Some(i) = self.p.cur {
                 let t = self.p.tracks.get(i).map(|t| t.title.clone()).unwrap_or_default();
                 let d = self.p.dur();
@@ -1367,13 +1386,15 @@ impl App {
             let sl = if sp >= 100.0 { format!("{}×", sp.round()) } else { format!("{:.2}×", sp) };
             let t = self.p.tape();
             let r = self.prow(ui, pw, &[("◀ SLOW", false, 1.0), (&sl, false, 1.3), ("FAST ▶", false, 1.0), ("TAPE", t, 1.0)]);
-            if self.repeat("slow", r[0].is_pointer_button_down_on()) {
+            let f = self.finger_on(ui.ctx(), &r[0]);
+            if self.repeat("slow", f) {
                 self.p.nudge(-1.0);
             }
             if r[1].clicked() {
                 self.p.set_speed(1.0);
             }
-            if self.repeat("fast", r[2].is_pointer_button_down_on()) {
+            let f = self.finger_on(ui.ctx(), &r[2]);
+            if self.repeat("fast", f) {
                 self.p.nudge(1.0);
             }
             if r[3].clicked() {
@@ -1383,14 +1404,16 @@ impl App {
             let pl = format!("{:+} st", (ps * 100.0).round() / 100.0);
             let rv = self.p.reversed();
             let r = self.prow(ui, pw, &[("- PITCH", false, 1.0), (&pl, false, 1.3), ("PITCH +", false, 1.0), ("◀ REV", rv, 1.0)]);
-            if self.repeat("pdn", r[0].is_pointer_button_down_on()) {
+            let f = self.finger_on(ui.ctx(), &r[0]);
+            if self.repeat("pdn", f) {
                 let v = self.p.pitch() - 1.0;
                 self.p.set_pitch(v);
             }
             if r[1].clicked() {
                 self.p.set_pitch(0.0);
             }
-            if self.repeat("pup", r[2].is_pointer_button_down_on()) {
+            let f = self.finger_on(ui.ctx(), &r[2]);
+            if self.repeat("pup", f) {
                 let v = self.p.pitch() + 1.0;
                 self.p.set_pitch(v);
             }
@@ -1399,7 +1422,8 @@ impl App {
             }
             let ab = self.p.ab_label();
             let r = self.prow(ui, pw, &[("⚑ CUE", false, 1.0), ("◀ CUE", false, 1.0), ("CUE ▶", false, 1.0), (&ab, self.p.ab != Ab::Off, 1.0)]);
-            match self.hold_ev("cue", r[0].is_pointer_button_down_on(), 0.7) {
+            let f = self.finger_on(ui.ctx(), &r[0]);
+            match self.hold_ev("cue", f, 0.7) {
                 Hold::Held => self.p.clear_cues(),
                 Hold::Tap => self.p.add_cue(),
                 _ => {}

@@ -33,6 +33,7 @@ adb shell dumpsys window > "$OUT/window.txt"
 grep -E 'InsetsSource.*(navigationBars|ITYPE_NAVIGATION_BAR)' "$OUT/window.txt" || true
 grep -E 'InsetsSource.*(navigationBars|ITYPE_NAVIGATION_BAR).*(mVisible|visible)=false' "$OUT/window.txt" >/dev/null \
   || fail "navigation bar is still showing"
+grep -q 'layoutInDisplayCutoutMode=shortEdges' "$OUT/window.txt" || fail "app does not draw beside the camera cutout"
 adb shell am force-stop $PKG
 
 # two generated tracks: a short one, so auto-advance happens while the screen is off
