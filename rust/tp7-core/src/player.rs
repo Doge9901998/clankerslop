@@ -73,6 +73,7 @@ struct Motor {
 }
 const TSD: f64 = 1.0;
 const TSU: f64 = 0.7;
+const SCR: f64 = 200.0; // degrees of platter per second of audio while scratching
 
 pub struct Player {
     pub eng: Arc<Mutex<Engine>>,
@@ -98,11 +99,15 @@ pub struct Player {
     acc: f64,
     scr: bool,
     scr_a: f64,
+    scr_a0: f64,
+    scr_p: f64,
     wheel_v: f64,
+    tape_scrub: bool,
     motor: Option<Motor>,
     bag: Vec<usize>,
     hist: Vec<usize>,
     rng: u64,
+    ov_was_on: bool,
     pub has_audio: bool,
 }
 
@@ -138,11 +143,15 @@ impl Player {
             acc: 1.0,
             scr: false,
             scr_a: 0.0,
+            scr_a0: 0.0,
+            scr_p: 0.0,
             wheel_v: 0.0,
+            tape_scrub: false,
             motor: None,
             bag: vec![],
             hist: vec![],
             rng: 0x9E3779B97F4A7C15,
+            ov_was_on: false,
             has_audio: false,
         }
     }
@@ -188,7 +197,7 @@ impl Player {
         e.on && e.plan().d < 0.0
     }
     pub fn is_scratching(&self) -> bool {
-        self.scr
+        self.dragging && self.scr
     }
     pub fn title(&self) -> String {
         if let Some((f, _)) = &self.flash {
@@ -641,30 +650,34 @@ impl Player {
         self.acc = self.speed();
         self.scr = self.wm == WheelMode::Scratch && self.has_audio;
         if self.scr {
-            self.scr_a = self.time() * 30.0 + self.platter_deg;
+            self.scr_p = self.time();
+            self.scr_a = self.scr_p * 30.0 + self.platter_deg;
+            self.scr_a0 = self.scr_a;
         }
     }
+    /// angle change in degrees, `dt` = seconds since the last move event
     pub fn wheel_move(&mut self, d: f64, dt: f64) {
         if dt > 0.0 {
             self.wheel_v = self.wheel_v * 0.5 + (d / dt.max(0.008)) * 0.5;
         }
         if self.scr {
+            // Accumulate platter angle; tick chases position via velocity override.
             self.scr_a += d;
-            // 200° of wheel = 1s of audio. Seek moves the needle; tick holds with
-            // ov=0 and the engine emits the still sample while scratching.
-            let t = self.time() + d / 200.0;
-            self.seek(t);
-            let mut e = self.e();
-            e.scratching = true;
-            e.on = true;
-            e.ov = Some(0.0);
-        } else if self.wm == WheelMode::Speed {
+        } else {
+            self.wheel_by(d);
+        }
+    }
+    fn wheel_by(&mut self, d: f64) {
+        if self.wm == WheelMode::Speed {
             self.platter_deg += d;
             self.acc = (self.acc * 2f64.powf(d / 360.0)).clamp(SMIN, SMAX);
             let a = self.acc;
             self.set_speed(a);
+        } else if self.tape() && self.has_audio {
+            // Tape + Seek: velocity scrub is applied in tick (tape_scrub).
+            // Keep wheel_v from wheel_move; do not hard-seek.
         } else {
-            // Seek mode — always move the playhead (tape mode must not block this).
+            // Digital seek: jump playhead.
             let t = self.time();
             self.seek(t + d / 12.0);
         }
@@ -676,8 +689,9 @@ impl Player {
         }
         self.dragging = false;
         self.wheel_v = 0.0;
+        self.tape_scrub = false;
     }
-    pub fn wheel_scroll(&mut self, dy: f64) {
+    pub fn wheel_scrollpub fn wheel_scroll(&mut self, dy: f64) {
         if self.wm != WheelMode::Speed {
             let t = self.time();
             self.seek(t + dy / 40.0);
@@ -750,35 +764,92 @@ impl Player {
                 self.seek(to);
             }
         }
+        // shuttle: scratch / tape scrub / lever (matches main / older builds)
         if self.has_audio {
-            let shuttle = self.scr || self.lever.abs() > 0.06;
-            if shuttle {
-                if !self.e().on {
-                    self.shuttle_from_pause = true;
+            let scrub = self.dragging && self.wm == WheelMode::Seek;
+            if scrub && self.wheel_v.abs() > 0.0 {
+                self.wheel_v *= 0.75f64.powf(dt * 60.0 / 4.0);
+            }
+            let scr = self.dragging && self.scr;
+            self.e().scratching = scr;
+            self.tape_scrub = scrub && self.tape();
+            let mut r: Option<f64> = None;
+            if scr {
+                let dur = self.dur();
+                let tgt = (self.scr_p + (self.scr_a - self.scr_a0) / SCR).clamp(0.0, dur);
+                let mut v = ((tgt - self.time()) / 0.06).clamp(-16.0, 16.0);
+                if v.abs() < 0.04 {
+                    v = 0.0;
                 }
-                self.e().on = true;
-            } else if self.shuttle_from_pause {
-                self.e().on = false;
-                self.shuttle_from_pause = false;
-            }
-            if self.scr {
-                // Hold playhead between wheel events; absolute pos set in wheel_move.
-                let mut e = self.e();
-                e.scratching = true;
-                e.ov = Some(0.0);
-                e.on = true;
-            }
-            if self.lever.abs() > 0.06 {
+                r = Some(v);
+            } else if self.tape_scrub {
+                // Tape mode seek: platter velocity drives rate (pitch follows).
+                let mut v = self.wheel_v / 30.0;
+                if v.abs() < 0.03 {
+                    v = 0.0;
+                }
+                r = Some(v);
+            } else if self.lever.abs() > 0.06 {
                 let lp = self.lever;
-                let r = if lp < 0.0 {
+                r = Some(if lp < 0.0 {
                     self.speed() * 2f64.powf(-lp * 4.0)
                 } else {
-                    -2f64.powf(lp * 4.0)
-                };
-                self.e().ov = Some(r);
-            } else if !self.scr {
-                self.e().ov = None;
-                self.e().scratching = false;
+                    -(2f64.powf(lp * 4.0))
+                });
+            }
+            self.set_ov(r);
+        }
+    }
+
+    fn set_ov(&mut self, v: Option<f64>) {
+        let (cur_ov, was_on, pos, dur, rev) = {
+            let e = self.e();
+            (e.ov, e.on, e.time(), e.dur(), e.rev)
+        };
+        let mut v = v;
+        if let Some(x) = v {
+            if x > 0.0 && pos >= dur - 0.01 {
+                v = Some(0.0);
+            }
+            if x < 0.0 && pos <= 0.01 {
+                v = Some(0.0);
+            }
+        }
+        if v == cur_ov {
+            return;
+        }
+        if let (Some(a), Some(b)) = (v, cur_ov) {
+            if a != 0.0 && b != 0.0 && a.signum() == b.signum() && (a - b).abs() < b.abs() * 0.01 {
+                return;
+            }
+        }
+        if cur_ov.is_none() && v.is_some() {
+            self.ov_was_on = was_on;
+        }
+        self.e().ov = v;
+        match v {
+            None => {
+                if self.ov_was_on {
+                    let p = self.time();
+                    if !rev && p >= dur - 0.01 {
+                        self.e().on = false;
+                        self.step(1);
+                    } else if rev && p <= 0.01 {
+                        self.pause();
+                    } else {
+                        self.e().on = true;
+                    }
+                } else {
+                    self.pause();
+                }
+            }
+            Some(x) if x == 0.0 => {
+                // Hold: keep engine "on" so still-frame / zero-rate path can emit.
+                // Transport rate is zero via ov.
+                self.e().on = true;
+            }
+            Some(_) => {
+                self.e().on = true;
             }
         }
     }
