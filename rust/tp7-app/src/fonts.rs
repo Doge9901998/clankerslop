@@ -2,6 +2,8 @@
 use eframe::egui;
 use std::sync::Arc;
 
+const MAX: usize = 8;
+
 pub fn install(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let mut loaded = Vec::new();
@@ -18,7 +20,7 @@ pub fn install(ctx: &egui::Context) {
                 .font_data
                 .insert(name.clone(), Arc::new(egui::FontData::from_static(Box::leak(Box::new(bytes)))));
             loaded.push(name);
-            if loaded.len() >= 3 {
+            if loaded.len() >= MAX {
                 break;
             }
         }
@@ -34,9 +36,9 @@ pub fn install(ctx: &egui::Context) {
         egui::FontFamily::Monospace,
     ] {
         if let Some(list) = fonts.families.get_mut(&family) {
-            for name in loaded.iter().rev() {
-                list.insert(0, name.clone());
-            }
+            // after egui's own fonts: the interface keeps one look everywhere, and the system
+            // fonts only fill in what those lack (CJK, symbols, other scripts)
+            list.extend(loaded.iter().cloned());
         }
     }
 
@@ -46,6 +48,25 @@ pub fn install(ctx: &egui::Context) {
 
 fn candidate_fonts() -> Vec<String> {
     let mut v = Vec::new();
+    // Android keeps its fallback fonts in one folder; pick the regular-weight ones by script
+    if let Ok(rd) = std::fs::read_dir("/system/fonts") {
+        let mut found: Vec<(usize, String)> = Vec::new();
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let rank = [
+                "NotoSansSymbols-Regular", "NotoSansSymbols2-Regular", "Roboto-Regular", "NotoSansCJK-Regular", "NotoSansJP-Regular", "NotoSansKR-Regular",
+                "NotoSansSC-Regular", "NotoSansTC-Regular", "NotoSansArabic-Regular", "NotoSansHebrew-Regular", "NotoSansThai-Regular",
+                "NotoSansDevanagari-Regular", "DroidSansFallback", "SamsungSans", "NotoSansMath-Regular", "NotoSansArmenian-Regular",
+            ]
+            .iter()
+            .position(|k| n.starts_with(k));
+            if let Some(r) = rank {
+                found.push((r, e.path().to_string_lossy().to_string()));
+            }
+        }
+        found.sort();
+        v.extend(found.into_iter().map(|f| f.1));
+    }
     for p in [
         "/system/fonts/Roboto-Regular.ttf",
         "/system/fonts/NotoSansCJK-Regular.ttc",
