@@ -158,6 +158,18 @@ public class UpdaterPlugin extends Plugin {
                     JSObject r = new JSObject();
                     r.put("bytes", done);
                     call.resolve(r);
+                    // Auto-install after download, then close when the system installer is shown.
+                    new Handler(Looper.getMainLooper()).post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                startInstall(getContext());
+                            } catch (Throwable e) {
+                                state = "failed";
+                                message = "Install failed: " + e;
+                            }
+                        }
+                    });
                 } catch (Throwable e) {
                     part.delete();
                     call.reject(String.valueOf(e.getMessage() == null ? e : e.getMessage()));
@@ -217,63 +229,69 @@ public class UpdaterPlugin extends Plugin {
     @PluginMethod
     public void install(PluginCall call) {
         try {
-            Context ctx = getContext();
-            File apk = apkFile();
-            if (!apk.exists()) {
-                call.reject("The update has not been downloaded.");
-                return;
-            }
-            if (Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls()) {
-                Intent s = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()));
-                s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(s);
-                JSObject r = new JSObject();
-                r.put("needPermission", true);
-                call.resolve(r);
-                return;
-            }
-            String problem = problemWith(apk);
-            if (problem != null) {
-                call.reject(problem);
-                return;
-            }
-            state = "idle";
-            message = "";
-            PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
-            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-            if (Build.VERSION.SDK_INT >= 31) {
-                params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
-            }
-            int id = installer.createSession(params);
-            PackageInstaller.Session session = installer.openSession(id);
-            try {
-                InputStream in = new FileInputStream(apk);
-                OutputStream out = session.openWrite("tp7.apk", 0, apk.length());
-                try {
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                    }
-                    session.fsync(out);
-                } finally {
-                    out.close();
-                    in.close();
-                }
-                Intent result = new Intent(ACTION);
-                result.setPackage(ctx.getPackageName());
-                int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-                if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
-                PendingIntent pending = PendingIntent.getBroadcast(ctx, id, result, flags);
-                session.commit(pending.getIntentSender());
-            } finally {
-                session.close();
-            }
+            startInstall(getContext());
             JSObject r = new JSObject();
             r.put("started", true);
             call.resolve(r);
         } catch (Throwable e) {
-            call.reject("Install failed: " + e);
+            String msg = String.valueOf(e.getMessage() == null ? e : e.getMessage());
+            if (msg.contains("needPermission")) {
+                JSObject r = new JSObject();
+                r.put("needPermission", true);
+                call.resolve(r);
+            } else {
+                call.reject("Install failed: " + e);
+            }
+        }
+    }
+
+    /** Download finished → install; also used by install(). Closes the app when the installer UI appears. */
+    private void startInstall(Context ctx) throws Exception {
+        File apk = apkFile();
+        if (!apk.exists()) {
+            throw new Exception("The update has not been downloaded.");
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls()) {
+            Intent s = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()));
+            s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(s);
+            throw new Exception("needPermission");
+        }
+        String problem = problemWith(apk);
+        if (problem != null) {
+            throw new Exception(problem);
+        }
+        state = "idle";
+        message = "";
+        PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        if (Build.VERSION.SDK_INT >= 31) {
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        }
+        int id = installer.createSession(params);
+        PackageInstaller.Session session = installer.openSession(id);
+        try {
+            InputStream in = new FileInputStream(apk);
+            OutputStream out = session.openWrite("tp7.apk", 0, apk.length());
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                session.fsync(out);
+            } finally {
+                out.close();
+                in.close();
+            }
+            Intent result = new Intent(ACTION);
+            result.setPackage(ctx.getPackageName());
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+            PendingIntent pending = PendingIntent.getBroadcast(ctx, id, result, flags);
+            session.commit(pending.getIntentSender());
+        } finally {
+            session.close();
         }
     }
 }

@@ -88,6 +88,8 @@ mod imp {
         #[cfg(all(unix, not(target_os = "macos")))]
         let _ = std::process::Command::new("xdg-open").arg(u).spawn();
     }
+    /// PC uses `update::download_and_open` instead.
+    pub fn download_and_install(_u: &str) {}
 }
 
 #[cfg(target_os = "android")]
@@ -138,6 +140,10 @@ mod imp {
     }
     pub fn open_url(u: &str) {
         call("openUrl", &[u]);
+    }
+    /// Download the release APK and open the system package installer.
+    pub fn download_and_install(u: &str) {
+        call("downloadAndInstall", &[u]);
     }
 }
 

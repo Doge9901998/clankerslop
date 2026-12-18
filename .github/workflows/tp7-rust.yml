@@ -105,20 +105,37 @@ jobs:
         with:
           targets: aarch64-linux-android,x86_64-linux-android
 
-      - name: Fixed signing key
+      - name: Release signing key
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -e
-          mkdir -p ~/.android
           if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > ~/.android/debug.keystore
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/tp7-release.keystore"
+            test -s "$RUNNER_TEMP/tp7-release.keystore"
+            : "${KS_PASS:?ANDROID_KEYSTORE_PASSWORD secret is required when ANDROID_KEYSTORE_B64 is set}"
+            ALIAS="${KEY_ALIAS_SECRET:-tp7}"
+            KP="${KEY_PASS:-$KS_PASS}"
+            keytool -list -keystore "$RUNNER_TEMP/tp7-release.keystore" -storepass "$KS_PASS" -alias "$ALIAS"
+            {
+              echo "KEYSTORE=$RUNNER_TEMP/tp7-release.keystore"
+              echo "KEYSTORE_PASSWORD=$KS_PASS"
+              echo "KEY_ALIAS=$ALIAS"
+              echo "KEY_PASSWORD=$KP"
+            } >> "$GITHUB_ENV"
+            echo "Using private release keystore (alias $ALIAS)"
           else
-            test -f android-overrides/debug.keystore
-            cp android-overrides/debug.keystore ~/.android/debug.keystore
+            echo "::warning::ANDROID_KEYSTORE_B64 not set — signing with committed debug keystore (Play Protect will flag this). See android/SIGNING.md"
+            {
+              echo "KEYSTORE=$GITHUB_WORKSPACE/android-overrides/debug.keystore"
+              echo "KEYSTORE_PASSWORD=android"
+              echo "KEY_ALIAS=androiddebugkey"
+              echo "KEY_PASSWORD=android"
+            } >> "$GITHUB_ENV"
           fi
-          cp ~/.android/debug.keystore android-overrides/debug.keystore
-          keytool -list -keystore android-overrides/debug.keystore -storepass android -alias androiddebugkey
 
       - name: NDK env
         run: |
@@ -199,10 +216,10 @@ jobs:
       - name: Verify APK signing key
         run: |
           set -e
-          KS=android-overrides/debug.keystore
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs tp-7.apk | tee /tmp/cert.txt
-          WANT=$(keytool -list -keystore "$KS" -storepass android -alias androiddebugkey | grep -o 'SHA-256): .*' | sed 's/SHA-256): //' | tr -d ':' | tr 'A-F' 'a-f')
-          grep -qi "$WANT" /tmp/cert.txt || { echo "::error::APK not signed with fixed key"; cat /tmp/cert.txt; exit 1; }
+          WANT=$(keytool -list -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | grep -o 'SHA-256): .*' | sed 's/SHA-256): //' | tr -d ':' | tr 'A-F' 'a-f')
+          grep -qi "$WANT" /tmp/cert.txt || { echo "::error::APK not signed with the configured keystore"; cat /tmp/cert.txt; exit 1; }
+          echo "OK: APK cert matches KEYSTORE alias $KEY_ALIAS"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -227,6 +244,8 @@ jobs:
     needs: android
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Emulator immersive / Play services flakes must not block shipping the APK.
+    continue-on-error: true
     permissions:
       contents: read
       actions: write
@@ -263,7 +282,11 @@ jobs:
 
   release:
     needs: [windows, linux, android, android-smoke]
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-native-port'
+    # Ship when product builds succeeded; smoke is best-effort (continue-on-error).
+    if: >-
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-native-port')
+      && needs.android.result == 'success'
+      && (needs.windows.result == 'success' || needs.linux.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

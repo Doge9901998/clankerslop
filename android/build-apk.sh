@@ -2,12 +2,22 @@
 # Builds the Android app: Rust library + android/java -> signed APK.
 #   ANDROID_HOME, ANDROID_NDK_HOME must be set. Output: $1 (default tp-7.apk in the repo root).
 #   SKIP_NATIVE=<dir with arm64-v8a libs> packages ready-made libraries (used to test the packaging alone).
+#
+# Signing (private release key preferred):
+#   KEYSTORE              path to .keystore / .jks / .p12  (default: android-overrides/debug.keystore)
+#   KEYSTORE_PASSWORD     store password                  (default: android)
+#   KEY_ALIAS             key alias                       (default: androiddebugkey)
+#   KEY_PASSWORD          key password                    (default: KEYSTORE_PASSWORD)
+# CI sets these from GitHub secrets — see android/SIGNING.md.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$(realpath -m "${1:-$ROOT/tp-7.apk}")
 BT=${BUILD_TOOLS:-$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)}
 JAR=${ANDROID_JAR:-$ANDROID_HOME/platforms/android-34/android.jar}
 KS=${KEYSTORE:-$ROOT/android-overrides/debug.keystore}
+KS_PASS=${KEYSTORE_PASSWORD:-android}
+KEY_ALIAS=${KEY_ALIAS:-androiddebugkey}
+KEY_PASS=${KEY_PASSWORD:-$KS_PASS}
 RES=$ROOT/rust/tp7-mobile-app/android-res
 # ABI=x86_64 builds for an emulator; releases are arm64
 ABI=${ABI:-arm64-v8a}
@@ -61,6 +71,11 @@ AAPT2=${AAPT2:-$BT/aapt2}
 (cd "$W/dex" && zip -q "$W/base.apk" classes.dex)
 (cd "$W" && zip -q -r "$W/base.apk" lib)
 "${ZIPALIGN:-$BT/zipalign}" -f -p 4 "$W/base.apk" "$W/aligned.apk"
-"${APKSIGNER:-$BT/apksigner}" sign --ks "$KS" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$OUT" "$W/aligned.apk"
+"${APKSIGNER:-$BT/apksigner}" sign \
+  --ks "$KS" \
+  --ks-key-alias "$KEY_ALIAS" \
+  --ks-pass "pass:$KS_PASS" \
+  --key-pass "pass:$KEY_PASS" \
+  --out "$OUT" "$W/aligned.apk"
 rm -f "$OUT.idsig"
-echo "built $OUT"
+echo "built $OUT (signed with alias $KEY_ALIAS)"

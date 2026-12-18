@@ -87,6 +87,11 @@ pub struct App {
     found: Option<update::Found>,
     manual_check: bool,
     msg: String,
+    // mobile page scroll glide (inertial fling)
+    scroll_y: f32,
+    scroll_v: f32,
+    scroll_drag: bool,
+    scroll_last: Option<(f32, Instant)>,
 }
 
 fn cache_dir() -> std::path::PathBuf {
@@ -214,6 +219,10 @@ impl App {
             found: None,
             manual_check: false,
             msg: String::new(),
+            scroll_y: 0.0,
+            scroll_v: 0.0,
+            scroll_drag: false,
+            scroll_last: None,
         };
         // reopen where we were
         if let Some(i) = app.p.tracks.iter().position(|t| t.src == app.st.last_src) {
@@ -239,9 +248,16 @@ impl App {
     /// Downloads off the UI thread (it used to freeze the window until the download finished).
     fn fetch_update(&mut self, f: update::Found, ctx: &egui::Context) {
         if platform::ANDROID {
-            // the browser downloads the APK and Android's installer takes it from there
-            platform::open_url(&f.url);
-            self.msg = format!("Downloading {} in your browser. Open the file to install.", f.tag);
+            // In-app download + PackageInstaller (MainActivity.downloadAndInstall).
+            self.msg = format!("Downloading update {}…", f.tag);
+            self.st.last_offered_update = f.tag.clone();
+            self.mark();
+            if f.url.ends_with(".apk") || f.url.contains("/download/") {
+                platform::download_and_install(&f.url);
+            } else {
+                platform::open_url(&f.url);
+                self.msg = format!("Open {} to get the APK.", f.tag);
+            }
             return;
         }
         self.msg = format!("Downloading update {}…", f.tag);
@@ -670,13 +686,86 @@ impl eframe::App for App {
         self.lvl += (target - self.lvl) * 0.3;
 
         let pg = if self.st.dark { Color32::from_rgb(0x12, 0x12, 0x12) } else if self.st.black { Color32::from_rgb(0xcf, 0xcf, 0xcf) } else { Color32::from_rgb(0xf0, 0xf0, 0xf1) };
+        // Mobile: inertial page scroll (fling / glide). Desktop keeps normal ScrollArea.
+        let mobile = platform::ANDROID || self.cfg.low_memory;
+        if mobile && !self.scroll_drag {
+            let dt = ctx.input(|i| i.unstable_dt).max(1e-4);
+            if self.scroll_v.abs() > 8.0 {
+                self.scroll_y = (self.scroll_y + self.scroll_v * dt).max(0.0);
+                // Exponential friction ~ glide that settles in ~0.4–0.7s
+                self.scroll_v *= (-6.5 * dt).exp();
+                if self.scroll_v.abs() < 12.0 {
+                    self.scroll_v = 0.0;
+                }
+                ctx.request_repaint();
+            } else {
+                self.scroll_v = 0.0;
+            }
+        }
+
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pg)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let mut area = egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .drag_to_scroll(true);
+            if mobile {
+                // Drive offset while gliding; while dragging, egui owns the offset.
+                if !self.scroll_drag && self.scroll_v.abs() > 0.0 {
+                    area = area.vertical_scroll_offset(self.scroll_y);
+                } else if !self.scroll_drag {
+                    // Keep programmatic position stable between frames
+                    area = area.vertical_scroll_offset(self.scroll_y);
+                }
+            }
+            let out = area.show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     self.device(ui, ctx);
                     self.panel(ui);
                 });
             });
+            if mobile {
+                let y = out.state.offset.y;
+                let max_y = out.content_size.y - out.inner_rect.height();
+                let max_y = max_y.max(0.0);
+                let pointer_down = ui.input(|i| i.pointer.any_down());
+                if pointer_down {
+                    if (y - self.scroll_y).abs() > 0.25 || self.scroll_drag {
+                        let now = Instant::now();
+                        if let Some((py, t0)) = self.scroll_last {
+                            let dt = now.duration_since(t0).as_secs_f32().max(1e-3);
+                            // Blend toward latest sample so short flicks still register
+                            let sample = (y - py) / dt;
+                            self.scroll_v = self.scroll_v * 0.35 + sample * 0.65;
+                        }
+                        self.scroll_last = Some((y, now));
+                        self.scroll_drag = true;
+                        self.scroll_y = y;
+                    }
+                } else if self.scroll_drag {
+                    // Finger up → keep velocity for glide
+                    self.scroll_drag = false;
+                    self.scroll_last = None;
+                    self.scroll_v = self.scroll_v.clamp(-5500.0, 5500.0);
+                    // Tiny movements shouldn't coast
+                    if self.scroll_v.abs() < 180.0 {
+                        self.scroll_v = 0.0;
+                    }
+                    self.scroll_y = y.clamp(0.0, max_y);
+                    if self.scroll_v.abs() > 0.0 {
+                        ctx.request_repaint();
+                    }
+                } else if self.scroll_v.abs() < 1.0 {
+                    // Scrollbar / wheel adjustments while idle
+                    self.scroll_y = y.clamp(0.0, max_y);
+                } else {
+                    self.scroll_y = self.scroll_y.clamp(0.0, max_y);
+                    if self.scroll_y <= 0.0 && self.scroll_v < 0.0 {
+                        self.scroll_v = 0.0;
+                    }
+                    if self.scroll_y >= max_y && self.scroll_v > 0.0 {
+                        self.scroll_v = 0.0;
+                    }
+                }
+            }
         });
         self.pace(ctx);
     }
@@ -745,7 +834,7 @@ impl App {
                             },
                         };
                     }
-                    if self.st.auto_update && !platform::ANDROID {
+                    if self.st.auto_update {
                         if let Some(found) = f.clone().filter(|f| f.tag != self.st.last_offered_update) {
                             self.fetch_update(found, ctx);
                         }
@@ -917,20 +1006,82 @@ impl App {
         painter.rect_filled(oled.expand(0.35 * cq), CornerRadius::same((1.7 * cq) as u8), Color32::from_rgb(0x3a, 0x3a, 0x3a));
         painter.rect_filled(oled, CornerRadius::same((1.4 * cq) as u8), Color32::BLACK);
         {
-            let pc = painter.with_clip_rect(oled);
+            // OLED readouts. On Android, fractional font sizes / positions cause glyphs to
+            // eat into each other; keep everything on whole pixels and ellipsize cleanly.
+            let snap = |v: f32| v.round();
+            let pad = snap((1.4 * cq).max(3.0));
+            // Clip a hair larger than the black bezel so glyph margins are not shaved off.
+            let clip = oled.expand(1.0);
+            let pc = painter.with_clip_rect(clip);
+
             let mut title = self.p.title().to_uppercase();
             if rec_on {
                 title = "REC".into();
             } else if self.armed {
                 title = "ARMED".into();
             }
-            pc.text(oled.min + vec2(1.6 * cq, 1.0 * cq), Align2::LEFT_TOP, title, FontId::proportional(4.7 * cq), Color32::WHITE);
+            // Prefer a modest integer size so the font atlas is stable.
+            let title_px = snap((3.4 * cq).clamp(10.0, 13.0)).max(10.0);
+            let font = FontId::proportional(title_px);
+            let max_w = (oled.width() - pad * 2.0).max(8.0);
+
+            // Fit title: measure full string, then ellipsize by whole characters.
+            let mut shown = title.clone();
+            let mut galley = pc.layout_no_wrap(shown.clone(), font.clone(), Color32::WHITE);
+            if galley.size().x > max_w {
+                let chars: Vec<char> = title.chars().collect();
+                let mut lo = 0usize;
+                let mut hi = chars.len();
+                shown = "…".into();
+                while lo < hi {
+                    let mid = (lo + hi + 1) / 2;
+                    let candidate: String = chars[..mid].iter().collect::<String>().trim_end().to_string() + "…";
+                    let g = pc.layout_no_wrap(candidate.clone(), font.clone(), Color32::WHITE);
+                    if g.size().x <= max_w {
+                        shown = candidate;
+                        galley = g;
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                if lo == 0 {
+                    galley = pc.layout_no_wrap(shown.clone(), font.clone(), Color32::WHITE);
+                }
+            }
+
+            let title_pos = pos2(snap(oled.min.x + pad), snap(oled.min.y + pad * 0.55));
+            pc.galley(title_pos, galley, Color32::WHITE);
+
+            // Counter (mm.ss) bottom-left.
             let t = if let Some(r) = &self.rec { r.secs() } else { self.p.time() };
-            pc.text(oled.min + vec2(1.6 * cq, oled.height() - 1.0 * cq), Align2::LEFT_BOTTOM, fmt_counter(t), FontId::monospace(2.7 * cq), Color32::WHITE);
+            let counter = fmt_counter(t);
+            let cpx = snap((2.3 * cq).clamp(9.0, 11.0)).max(9.0);
+            let cfont = FontId::monospace(cpx);
+            let cgalley = pc.layout_no_wrap(counter, cfont, Color32::WHITE);
+            let cpos = pos2(
+                snap(oled.min.x + pad),
+                snap(oled.max.y - pad - cgalley.size().y),
+            );
+            pc.galley(cpos, cgalley, Color32::WHITE);
+
+            // Track badge bottom-right.
             let trk = self.p.cur.map(|c| format!("{:02}", c + 1)).unwrap_or_else(|| "--".into());
-            let tr = Rect::from_min_max(pos2(oled.max.x - 1.6 * cq - 3.6 * cq, oled.max.y - 1.0 * cq - 3.0 * cq), pos2(oled.max.x - 1.6 * cq, oled.max.y - 1.0 * cq));
-            pc.rect_filled(tr, CornerRadius::same((0.8 * cq) as u8), Color32::WHITE);
-            pc.text(tr.center(), Align2::CENTER_CENTER, trk, FontId::monospace(2.3 * cq), Color32::BLACK);
+            let bpx = snap((2.0 * cq).clamp(8.0, 10.0)).max(8.0);
+            let bfont = FontId::monospace(bpx);
+            let bgalley = pc.layout_no_wrap(trk, bfont, Color32::BLACK);
+            let badge_w = snap((bgalley.size().x + 1.2 * cq).max(3.4 * cq));
+            let badge_h = snap((bgalley.size().y + 0.8 * cq).max(2.6 * cq));
+            let tr = Rect::from_min_max(
+                pos2(snap(oled.max.x - pad - badge_w), snap(oled.max.y - pad - badge_h)),
+                pos2(snap(oled.max.x - pad), snap(oled.max.y - pad)),
+            );
+            pc.rect_filled(tr, CornerRadius::same(snap((0.7 * cq).clamp(2.0, 4.0)) as u8), Color32::WHITE);
+            let bpos = pos2(
+                snap(tr.center().x - bgalley.size().x * 0.5),
+                snap(tr.center().y - bgalley.size().y * 0.5),
+            );
+            pc.galley(bpos, bgalley, Color32::BLACK);
         }
         // "M" boxes
         let mbox = |c: Pos2, rot: bool| {
